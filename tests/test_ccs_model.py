@@ -10,7 +10,13 @@ import math
 import sys
 import traceback
 
-from src.models.ccs_usc_otbt import CcsUscOtbt, interp_x, interp_y, load_params
+from src.models.ccs_usc_otbt import (
+    CcsUscOtbt,
+    CcsUscOtbtBypass,
+    interp_x,
+    interp_y,
+    load_params,
+)
 
 
 PARAMS = load_params("config/ccs_models/usc-otbt-1000mw.yaml")
@@ -126,6 +132,40 @@ def test_660_steady_state_stability():
     assert math.isfinite(Ne), f"Ne 发散到非有限值: {Ne}"
     assert abs(Ne - 600.0) < 0.5
     assert abs(pst - 23.9) < 0.05
+
+
+def test_660_bypass_grid_gates_ne_output():
+    """兼容旁路模型未并网时对外功率为 0, 原热力状态仍保持连续。"""
+    m = CcsUscOtbtBypass(PARAMS_660)
+    seed = PARAMS_660["seed"]
+
+    pst0, hm0, ne0 = m.step(seed["uB0"], seed["Dfw0"], seed["ut0"], 0, 0.0, 0.0)
+    assert abs(pst0 - 23.9) < 1e-3
+    assert abs(hm0 - seed["hm0"]) < 1e-6
+    assert ne0 == 0.0
+    assert abs(m.Ne - seed["Ne0"]) < 1e-6
+
+    _pst1, _hm1, ne1 = m.step(seed["uB0"], seed["Dfw0"], seed["ut0"], 1, 0.0, 0.0)
+    assert abs(ne1 - seed["Ne0"]) < 1e-6
+
+
+def test_660_bypass_flow_lowers_pressure_without_power_gain():
+    """高旁增大锅炉侧蒸汽外流, 应降低汽压; 高旁本身不产生功率。"""
+    seed = PARAMS_660["seed"]
+    dt = 0.2
+    base = CcsUscOtbtBypass(PARAMS_660)
+    bypass = CcsUscOtbtBypass(PARAMS_660)
+
+    for _ in range(int(120 / dt)):
+        pst_base, _hm_base, ne_base = base.step(
+            seed["uB0"], seed["Dfw0"], seed["ut0"], 1, 0.0, dt
+        )
+        pst_bp, _hm_bp, ne_bp = bypass.step(
+            seed["uB0"], seed["Dfw0"], seed["ut0"], 1, 35.0, dt
+        )
+
+    assert pst_bp < pst_base - 0.05
+    assert ne_bp < ne_base + 1.0
 
 
 # ---------- 4. 阶跃响应方向 ----------

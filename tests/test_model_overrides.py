@@ -34,3 +34,36 @@ def test_project_model_overrides_apply_to_factory_params(tmp_path, monkeypatch):
     reg.clear_param_cache()
     restored = reg.get_factory_params("CCS_660")
     assert restored["dyn"]["c0"] == base["dyn"]["c0"]
+
+
+def test_bypass_factory_inherits_ccs_660_overrides(tmp_path, monkeypatch):
+    monkeypatch.setattr(prj, "PROJECTS_ROOT", tmp_path / "projects")
+    monkeypatch.setattr(prj, "ACTIVE_PTR", tmp_path / "active.yaml")
+    root = tmp_path / "projects" / "demo"
+    root.mkdir(parents=True)
+    prj.set_active("demo")
+
+    (root / "model_overrides.yaml").write_text(
+        "CCS_660:\n"
+        "  dyn:\n"
+        "    c0: 777\n",
+        encoding="utf-8",
+    )
+
+    reg.clear_param_cache()
+    params = reg.get_factory_params("CCS_660_BYPASS")
+    assert params["dyn"]["c0"] == 777
+
+    (root / "model_overrides.yaml").write_text(
+        "CCS_660:\n"
+        "  dyn:\n"
+        "    c0: 777\n"
+        "CCS_660_BYPASS:\n"
+        "  dyn:\n"
+        "    c0: 888\n",
+        encoding="utf-8",
+    )
+
+    reg.clear_param_cache()
+    params = reg.get_factory_params("CCS_660_BYPASS")
+    assert params["dyn"]["c0"] == 888

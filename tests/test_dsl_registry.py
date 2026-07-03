@@ -17,6 +17,13 @@ def test_registry_has_ccs_660():
     assert spec.params_path.endswith("usc-otbt-660mw.yaml")
 
 
+def test_registry_has_ccs_660_bypass():
+    spec = MODEL_FACTORIES["CCS_660_BYPASS"]
+    assert spec.arity == 5
+    assert spec.pins == ("PST", "HM", "NE")
+    assert spec.params_path.endswith("usc-otbt-660mw.yaml")
+
+
 def test_func_arity_merged_from_registry():
     """FUNC_ARITY 必须从注册表合并 — 加新工厂不改 runtime"""
     for name, spec in MODEL_FACTORIES.items():
@@ -45,6 +52,16 @@ def test_eval_ccs_660_via_registry():
     handle = rt._eval_rhs(rhs, {}, s, dt=0.2)
     assert set(handle.outputs) == {"PST", "HM", "NE"}
     assert handle.outputs["NE"] > 0
+
+
+def test_eval_ccs_660_bypass_via_registry():
+    """$m = CCS_660_BYPASS(uB, Dfw, ut, grid, Dbp) 走注册表实例化。"""
+    s = rt._State()
+    s.cycle_count = 1
+    rhs = ("CCS_660_BYPASS", [65.5, 452.8, 0.6733, 0, 10.0])
+    handle = rt._eval_rhs(rhs, {}, s, dt=0.2)
+    assert set(handle.outputs) == {"PST", "HM", "NE"}
+    assert handle.outputs["NE"] == 0.0
 
 
 def test_unknown_factory_params_returns_none():
