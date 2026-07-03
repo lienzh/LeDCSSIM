@@ -998,7 +998,7 @@ def api_script_validate():
     - errors:   parse 失败 (红波浪 + 浅红底)
     - warnings: parse 过但可疑 — 当前只查全角字符 (黄波浪 + 浅黄底)
                  全角 (），：；。 等中文输入法残留, parser 部分接受, 但建议改半角
-    DSL 行行独立, 一行喂 parse_script() 单独 try/catch 就拿到全部错误.
+    函数/表达式可以跨物理行, 校验时按括号闭合后的逻辑语句解析.
     """
     import re as _re
     body = request.get_json(force=True, silent=True) or {}
@@ -1010,12 +1010,12 @@ def api_script_validate():
     # 描述括号里的全角不算 — 描述允许任意中文, 否则全是误报
     DESC_PAREN_RE = _re.compile(r"\([^()（）]*\)|（[^()（）]*）")
     FULLWIDTH_CHARS = "（），；：。？！"
-    for i, line in enumerate(content.splitlines(), 1):
-        stripped = line.strip()
+    for i, logical_line in rt._iter_logical_script_lines(content):
+        stripped = logical_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         try:
-            rt.parse_script(line)
+            rt.parse_script(logical_line)
         except rt.ParseError as e:
             msg = str(e)
             msg = msg.replace("第 1 行格式错", "格式错")\
@@ -1026,6 +1026,10 @@ def api_script_validate():
             continue
         except Exception as e:
             errors.append({"line": i, "msg": str(e)})
+            continue
+    for i, line in enumerate(content.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
             continue
         # 警告: 全角字符. 但描述括号里的全角不算, 先把描述抠掉再扫
         # 行尾 # 注释里的也不算
@@ -1967,7 +1971,7 @@ mark      { background: #ff8; padding: 0; }
 </header>
 <div class="hint">
   <b>快速</b>:<code>@关键词</code> 补全 · <code>Ctrl+G</code> 跳行 · <code>Ctrl+/</code> 注释 · <code>F1</code> 完整帮助
-  · 函数:<code>RS RS_NOT NOT AND OR ADD SUB MUL DIV POW SQRT ABS MAX MIN LIMIT SEL LAG CHAR CCS_660 CCS_1000 STEAM_T</code>
+  · 函数:<code>RS RS_NOT NOT AND OR ADD SUB MUL DIV POW SQRT ABS MAX MIN LIMIT SEL LAG CHAR CCS_660 CCS_660_BYPASS CCS_1000 STEAM_T</code>
 </div>
 <!-- ────── 第 1 行: 工作流 (编辑 → 状态准备 → 运行) ────── -->
 <div class="toolbar">
@@ -2490,7 +2494,7 @@ async function restartViewer() {
 // ===== 语法高亮 =====
 const FN_NAMES = ['RS_NOT','RS','NOT','AND','OR','ADD','SUB','MUL','DIV',
                   'POW','SQRT','ABS','MAX','MIN','LIMIT','SEL','LAG','CHAR',
-                  'CCS_660','CCS_1000','STEAM_T'];
+                  'CCS_660','CCS_660_BYPASS','CCS_1000','STEAM_T'];
 const FN_RE = new RegExp('\\b(' + FN_NAMES.join('|') + ')\\b(?=\\s*\\()', 'g');
 
 function escHtml2(s) {
@@ -3102,7 +3106,12 @@ $Vsum_A(总有效风量) = $Vh_A(热风) + $Vc_A(冷风) * 0.5
 $Tmix(混合温度, 加权平均) = ADD(MUL($Vh_A, 200), MUL($Vc_A, 25)) / ($Vh_A + $Vc_A)</pre>
 
 <h2>2. 函数库</h2>
-<p>右边支持函数调用。<b>参数可以是常数或 OPC 节点,不支持嵌套</b>(嵌套用多行+中间 LHS 暂存)。</p>
+<p>右边支持函数调用、嵌套调用和中缀表达式。函数参数较长时可以换行书写,解析器会在括号闭合后按一条语句处理。</p>
+<pre>$flow = CHAR($x,
+  0,0,
+  50,120,
+  100,260
+)</pre>
 
 <h3>锁存/逻辑</h3>
 <table>
@@ -3151,9 +3160,9 @@ $Tmix(混合温度, 加权平均) = ADD(MUL($Vh_A, 200), MUL($Vc_A, 25)) / ($Vh_
       <td class="ex">$flow = CHAR(AI_x, 0,0, 25,5, 50,50, 75,80, 100,100)</td></tr>
 </table>
 
-<h3>协调模型 — USC-OTBT 660MW / 1000MW (3 入 3 出)</h3>
+<h3>协调模型 — USC-OTBT 660MW / 1000MW</h3>
 <p>基于论文 Fan/Su/Wang/Lee 2021 (Energy 226:120425) 的 CCS 动态模型。
-   <b>实例化 → 读管脚</b>:工厂函数 <code>CCS_660(...)</code> 或 <code>CCS_1000(...)</code> 返回一个模型实例,绑到 <code>$实例名</code>;
+   <b>实例化 → 读管脚</b>:工厂函数 <code>CCS_660(...)</code>、<code>CCS_660_BYPASS(...)</code> 或 <code>CCS_1000(...)</code> 返回一个模型实例,绑到 <code>$实例名</code>;
    后续用 <code>$实例名.PST/.HM/.NE</code> 读 3 个输出管脚。参数文件:
    <code>config/ccs_models/usc-otbt-660mw.yaml</code> / <code>config/ccs_models/usc-otbt-1000mw.yaml</code>。</p>
 <table>
@@ -3162,6 +3171,10 @@ $Tmix(混合温度, 加权平均) = ADD(MUL($Vh_A, 200), MUL($Vc_A, 25)) / ($Vh_
       <td>实例化 YQ3 660MW 静态曲线校准 preset, 绑到 <code>$inst</code>。
           <code>uB</code>=煤量指令(kg/s), <code>Dfw</code>=给水流量(kg/s), <code>ut</code>=调门开度(0~1)。
           每周期推进一步, 同一周期内被多次赋值不会重复积分。</td></tr>
+  <tr><td class="fn">$inst = CCS_660_BYPASS(uB, Dfw, ut, grid, Dbp)</td>
+      <td>YQ3 660MW 兼容高旁/并网模型。
+          <code>grid</code>=并网信号(0/1),<code>Dbp</code>=高旁蒸汽流量(kg/s, 在 DSL 外部计算)。
+          汽压/焓动态使用汽机流量+高旁流量; 负荷动态只使用汽机流量;<code>grid=0</code> 时 <code>NE</code> 输出为 0。</td></tr>
   <tr><td class="fn">$inst = CCS_1000(uB, Dfw, ut)</td>
       <td>实例化论文 1000MW 模型, 其他用法同上。</td></tr>
   <tr><td class="fn">$inst.PST</td><td>主汽压力 (MPa)</td></tr>
@@ -3174,7 +3187,10 @@ $YQ3(协调模型) = CCS_660(DPU3013.AQ_UB, DPU3013.AQ_DFW, DPU3013.AQ_UT)
 # 2. 读管脚 (任意次, 自由组合)
 DPU3013.AI_PST(主汽压力)  = $YQ3.PST
 DPU3013.AI_HM (分离器焓)  = $YQ3.HM
-DPU3013.AI_NE (机组负荷)  = $YQ3.NE</pre>
+DPU3013.AI_NE (机组负荷)  = $YQ3.NE
+
+# 兼容高旁/并网: 高旁流量 Dbp 在脚本里自行计算
+$YQ3_BP = CCS_660_BYPASS($Model_uB/3.6, $Model_DFW/3.6, $Model_ut/100, $GridOn, $Dbp)</pre>
 <p><b>状态管理</b>:模型内部 4 个状态量(rB/pm/hm/Ne)+ 煤粉 τ=20s 延迟队列。
    点【🗑 重置初值】或【🔥 清空状态】会按对应 yaml seed 重置;启动后约 10 分钟收敛到当前输入对应的稳态。
    <b>论文模型</b>静态参数 R²: k1=0.71、λ=0.88(残差较大),稳态 Ne 误差最大 6.6%(论文 Table 7)— 这是论文模型本身的精度,非实现 bug。</p>

@@ -12,6 +12,12 @@
     输出  Y = [pst, hm, Ne]    主汽压力 / 分离器焓 / 机组负荷
     状态  X = [rB, pm, hm, Ne]
 
+扩展模型 CcsUscOtbtBypass:
+    输入  U = [uB, Dfw, ut, grid, Dbp]
+    grid=并网信号; Dbp=高旁蒸汽流量(kg/s), 由 DSL 外部计算。
+    汽压/焓动态使用 Dst_turbine + Dbp, 负荷动态只使用 Dst_turbine;
+    未并网时 NE 输出强制为 0, 内部汽机功率状态仍连续积分。
+
 参数由 yaml 注入, 容量 preset 见 config/ccs_models/usc-otbt-660mw.yaml / usc-otbt-1000mw.yaml
 """
 from __future__ import annotations
@@ -270,8 +276,33 @@ class CcsUscOtbt:
     def step(self, uB: float, Dfw: float, ut: float, dt: float) -> Tuple[float, float, float]:
         """推进 dt 秒, 返回 (pst, hm, Ne)
         显式 Euler; viewer dt=200ms vs 最短时间常数 c3=40s → 比 1:200, 数值稳定."""
+        return self._step_core(uB, Dfw, ut, dt, bypass_flow=0.0, grid_connected=True)
+
+    def _step_core(
+        self,
+        uB: float,
+        Dfw: float,
+        ut: float,
+        dt: float,
+        *,
+        bypass_flow: float = 0.0,
+        grid_connected: bool = True,
+    ) -> Tuple[float, float, float]:
+        """核心积分。
+
+        bypass_flow 为高旁蒸汽流量(kg/s)。它只进入锅炉侧蒸汽总外流,
+        不进入汽机功率方程。grid_connected 只门控对外 NE 输出, 不硬清内部
+        Ne 状态, 避免并/解列瞬间把热力状态也打断。
+        """
+        output_ne = None if grid_connected else 0.0
         if dt <= 0:
-            return self._outputs()
+            return self._outputs(ne_override=output_ne)
+        try:
+            bypass_flow = max(0.0, float(bypass_flow))
+        except (TypeError, ValueError):
+            bypass_flow = 0.0
+        if not math.isfinite(bypass_flow):
+            bypass_flow = 0.0
         # 重设延迟队列长度 (dt 变化时)
         tau = float(self.p["dyn"]["tau"])
         n_delay = max(1, int(math.ceil(tau / dt)))
@@ -313,7 +344,8 @@ class CcsUscOtbt:
         f_val = self._f_pst_hst(pst, hst)
         if self._curves:
             f_val *= self._yq3_dst_scale_of(Ne, lam)
-        Dst = ut * f_val                                   # 论文 (13)
+        Dst_turbine = ut * f_val                           # 论文 (13)
+        Dst_total = Dst_turbine + bypass_flow              # 汽机 + 高旁总蒸汽外流
 
         # 论文 (4): Q1 = k1·rB + μ/(Ne+γ)·(Dfw - α·rB)
         e = self.p["energy"]
@@ -324,7 +356,7 @@ class CcsUscOtbt:
         if not coeffs:
             # 数值病态: 用上一步状态, 不积分这一步
             self._ut_prev = ut
-            return self._outputs()
+            return self._outputs(ne_override=output_ne)
         c1 = coeffs["c1"]
         c2 = coeffs["c2"]
         d1 = coeffs["d1"]
@@ -347,12 +379,14 @@ class CcsUscOtbt:
 
         # 论文 (9)(10): c1·dpm/dt = (hfw-d1)·Dfw + (d1-hst)·Dst + Q1
         #              c2·dhm/dt = (hfw-d2)·Dfw + (d2-hst)·Dst + Q1
+        # 有高旁时锅炉侧库存看到的是总蒸汽外流 Dst_total。
         # 注: 论文式 16 写的是 "ẋ2 = (hfw-d1)/c1·u2 + ..." (u2=Dfw), 形式一致
-        dpm_dt = ((hfw - d1) * Dfw + (d1 - hst) * Dst + Q1) / c1
-        dhm_dt = ((hfw - d2) * Dfw + (d2 - hst) * Dst + Q1) / c2
+        dpm_dt = ((hfw - d1) * Dfw + (d1 - hst) * Dst_total + Q1) / c1
+        dhm_dt = ((hfw - d2) * Dfw + (d2 - hst) * Dst_total + Q1) / c2
 
         # 论文 (15): dNe/dt = (k2·(hst-hfw)·Dst + ΔQloss)/c3 - Ne/c3
-        dNe_dt = (k2 * (hst - hfw) * Dst + DQloss) / c3 - Ne / c3
+        # 高旁不进汽轮机, 不产生电功率; 负荷动态只看 Dst_turbine。
+        dNe_dt = (k2 * (hst - hfw) * Dst_turbine + DQloss) / c3 - Ne / c3
 
         # ── Euler 推进 ────────────────────────────────────
         self.rB = rB + dt * drB_dt
@@ -367,12 +401,13 @@ class CcsUscOtbt:
             # 退回种子状态, 防止 NaN 持续传播
             self.reset()
 
-        return self._outputs()
+        return self._outputs(ne_override=output_ne)
 
-    def _outputs(self) -> Tuple[float, float, float]:
+    def _outputs(self, ne_override: Optional[float] = None) -> Tuple[float, float, float]:
         """输出 (pst, hm, Ne) — pst = pm - g(pm)"""
         pst = self.pm - self._delta_p(self.pm)
-        return (pst, self.hm, self.Ne)
+        ne = self.Ne if ne_override is None else ne_override
+        return (pst, self.hm, ne)
 
     # ─── 序列化 (供 viewer 镜像保存/恢复) ─────────────────────
     def get_state(self) -> dict:
@@ -392,6 +427,37 @@ class CcsUscOtbt:
         q = st.get("delay_q") or []
         self._delay_q = deque([float(x) for x in q])
         self._delay_dt = float(st.get("delay_dt", 0.0))
+
+
+class CcsUscOtbtBypass(CcsUscOtbt):
+    """YQ3 兼容高旁/并网的 USC-OTBT 协调模型。
+
+    输入: uB, Dfw, ut, grid, Dbp
+      - uB: 煤量 kg/s
+      - Dfw: 给水流量 kg/s
+      - ut: 汽机调门开度 0~1
+      - grid: 并网信号, 0/1
+      - Dbp: 高旁蒸汽流量 kg/s, 在 DSL 脚本外部计算
+    输出管脚仍为 PST/HM/NE, 兼容 viewer 上载/预演状态锚定。
+    """
+
+    def step(
+        self,
+        uB: float,
+        Dfw: float,
+        ut: float,
+        grid: float,
+        Dbp: float,
+        dt: float,
+    ) -> Tuple[float, float, float]:
+        return self._step_core(
+            uB,
+            Dfw,
+            ut,
+            dt,
+            bypass_flow=Dbp,
+            grid_connected=bool(grid),
+        )
 
 
 # ─── yaml 加载 ──────────────────────────────────────────────

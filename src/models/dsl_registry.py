@@ -13,7 +13,7 @@ from typing import Callable, Optional, Tuple
 import yaml
 
 from src import project as proj
-from .ccs_usc_otbt import CcsUscOtbt, load_params
+from .ccs_usc_otbt import CcsUscOtbt, CcsUscOtbtBypass, load_params
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class ModelFactorySpec:
     pins: Tuple[str, ...]     # 输出管脚名, 顺序 = model.step() 返回元组顺序
     params_path: str          # 参数 yaml 路径
     make: Callable            # params dict → 模型实例 (实例须有 step(*inputs, dt) -> tuple)
+    override_key: Optional[str] = None  # 工程覆盖继承来源; 本函数覆盖优先
 
 
 MODEL_FACTORIES = {
@@ -31,6 +32,15 @@ MODEL_FACTORIES = {
         pins=("PST", "HM", "NE"),
         params_path="config/ccs_models/usc-otbt-660mw.yaml",
         make=lambda params: CcsUscOtbt(params),
+    ),
+    # $YQ3 = CCS_660_BYPASS(uB, Dfw, ut, grid, Dbp);
+    # Dbp=高旁蒸汽流量 kg/s, 由 DSL 外部计算; grid=0 时 NE 输出为 0.
+    "CCS_660_BYPASS": ModelFactorySpec(
+        arity=5,
+        pins=("PST", "HM", "NE"),
+        params_path="config/ccs_models/usc-otbt-660mw.yaml",
+        make=lambda params: CcsUscOtbtBypass(params),
+        override_key="CCS_660",
     ),
     # $YQ3 = CCS_1000(uB, Dfw, ut);  读管脚: $YQ3.PST / $YQ3.HM / $YQ3.NE
     "CCS_1000": ModelFactorySpec(
@@ -86,8 +96,13 @@ def get_factory_params(fname: str) -> Optional[dict]:
     if fname in _params_err:
         return None
     try:
-        params = load_params(MODEL_FACTORIES[fname].params_path)
-        overrides = load_project_overrides().get(fname) or {}
+        spec = MODEL_FACTORIES[fname]
+        params = load_params(spec.params_path)
+        all_overrides = load_project_overrides()
+        overrides = all_overrides.get(fname)
+        if overrides is None and spec.override_key:
+            overrides = all_overrides.get(spec.override_key)
+        overrides = overrides or {}
         if overrides:
             if not isinstance(overrides, dict):
                 raise ValueError(f"{fname} 覆盖值必须是 mapping")

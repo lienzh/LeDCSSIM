@@ -1323,6 +1323,68 @@ def _parse_rhs(rhs_raw: str):
     return result
 
 
+_DESC_LABEL_PREFIX_RE = re.compile(r"(?:DPU\d{4}(?:\.\w+)+|\$[A-Za-z_]\w*)$")
+
+
+def _is_desc_label_paren(raw: str, pos: int) -> bool:
+    """判断当前位置的括号是否是节点/变量描述括号, 而不是表达式括号。"""
+    return bool(_DESC_LABEL_PREFIX_RE.search(raw[:pos]))
+
+
+def _skip_desc_label(raw: str, pos: int) -> int:
+    """跳过 DPU...(...) / $var(...) 描述括号; 未闭合时跳到行尾。"""
+    depth = 1
+    i = pos + 1
+    while i < len(raw) and depth > 0:
+        ch = raw[i]
+        if ch in "(（":
+            depth += 1
+        elif ch in ")）":
+            depth -= 1
+        i += 1
+    return i if depth == 0 else len(raw)
+
+
+def _paren_depth_after_physical_line(raw: str, depth: int) -> int:
+    """统计真实表达式括号深度, 忽略节点/变量描述括号。"""
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "#" and depth == 0 and (i == 0 or raw[i - 1].isspace()):
+            break
+        if ch in "(（":
+            if _is_desc_label_paren(raw, i):
+                i = _skip_desc_label(raw, i)
+                continue
+            depth += 1
+        elif ch in ")）":
+            depth = max(0, depth - 1)
+        i += 1
+    return depth
+
+
+def _iter_logical_script_lines(text: str):
+    """把可跨行的函数/表达式合并成逻辑行, 返回 (起始行号, 文本)。"""
+    buf = []
+    start_ln = None
+    depth = 0
+    for ln_no, raw in enumerate(text.splitlines(), 1):
+        if start_ln is None and not raw.strip():
+            continue
+        if raw.lstrip().startswith("#"):
+            continue
+        if start_ln is None:
+            start_ln = ln_no
+        buf.append(raw)
+        depth = _paren_depth_after_physical_line(raw, depth)
+        if depth == 0:
+            yield start_ln, "\n".join(buf)
+            buf = []
+            start_ln = None
+    if buf:
+        yield start_ln, "\n".join(buf)
+
+
 def parse_script(text: str) -> List[Tuple[str, Union[str, float]]]:
     """
     返回 [(lhs_full_node, rhs)]
@@ -1337,7 +1399,7 @@ def parse_script(text: str) -> List[Tuple[str, Union[str, float]]]:
     抛 ParseError(行号, 内容, 原因)
     """
     result = []
-    for ln_no, raw in enumerate(text.splitlines(), 1):
+    for ln_no, raw in _iter_logical_script_lines(text):
         # 行首注释 — 整行跳过
         if raw.lstrip().startswith("#"):
             continue

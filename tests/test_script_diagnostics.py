@@ -76,6 +76,51 @@ def test_validate_project_script_reports_missing_points(tmp_path, monkeypatch):
     assert any(e["type"] == "missing_lhs_point" for e in result["errors"])
 
 
+def test_parse_script_accepts_multiline_char():
+    pairs = rt.parse_script(
+        "$Coal_tph = 217.1\n"
+        "$BP_SteamRef_tph = CHAR($Coal_tph,\n"
+        "  0, 0,\n"
+        "  83, 1045,\n"
+        "  132.3, 1118,\n"
+        "  182.4, 1220,\n"
+        "  217.1, 1270\n"
+        ")\n"
+        "$Dbp = LIMIT($BP_Open, 0, 1) * 0.30 * $BP_SteamRef_tph / 3.6\n"
+    )
+
+    assert len(pairs) == 3
+    lhs, rhs = pairs[1]
+    assert lhs == "$BP_SteamRef_tph"
+    assert rhs[0] == "CHAR"
+    assert len(rhs[1]) == 11
+
+
+def test_script_validate_api_accepts_multiline_char():
+    from src.viewer.app import app
+
+    client = app.test_client()
+    resp = client.post("/api/script/validate", json={
+        "content": (
+            "$Coal_tph = 217.1\n"
+            "$BP_Open = 1\n"
+            "$BP_SteamRef_tph = CHAR($Coal_tph,\n"
+            "  0, 0,\n"
+            "  83, 1045,\n"
+            "  132.3, 1118,\n"
+            "  182.4, 1220,\n"
+            "  217.1, 1270\n"
+            ")\n"
+            "$Dbp = LIMIT($BP_Open, 0, 1) * 0.30 * $BP_SteamRef_tph / 3.6\n"
+        ),
+    })
+
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["errors"] == []
+    assert data["count"] == 0
+
+
 def test_merge_manual_model_blocks_preserves_marked_section():
     generated = "# 自动生成设备段\nDPU3001.AI010101 = DPU3001.AQ010101\n"
     current = (
