@@ -136,3 +136,26 @@ def test_template_source_can_be_relative_to_template_root(tmp_path, monkeypatch)
     script = prj.paths("lh4").script.read_text(encoding="utf-8")
     assert "# LH4" in script
     assert "$LH4 = CCS_1000(1, 2, 3)" in script
+
+
+def test_builtin_usc_template_creates_runnable_skeleton(tmp_path, monkeypatch):
+    """仓库自带模板 usc_ccs_1000mw: 生成的脚本能解析、诊断无错、离线可跑, 且不带任何旧工程痕迹"""
+    from src.dsl import parse_script, validate_project_script
+    from src.runtime.offline import run_offline
+
+    real_root = Path("projects/_templates").resolve()
+    _setup(tmp_path, monkeypatch)
+    result = wiz.create_project_from_template(
+        name="new1", template="usc_ccs_1000mw", template_root=real_root, activate=True)
+    assert result["ok"] is True
+    p = prj.paths("new1")
+    text = p.script.read_text(encoding="utf-8")
+    for legacy in ("LH3", "YQ3", "DPU3012", "192.168.135"):
+        assert legacy not in text
+    pairs = parse_script(text)
+    assert any(lhs == "$NEW1" for lhs, _ in pairs)
+    diag = validate_project_script(text, p)
+    assert diag["ok"], diag["errors"]
+    assert not [w for w in diag["warnings"] if w["type"].endswith("_var")]
+    s = run_offline(pairs, cycles=3)
+    assert s.cycle_count == 3 and not s.skip_count
