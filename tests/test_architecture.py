@@ -163,3 +163,15 @@ def test_table_reader_accepts_utf8_and_gbk(tmp_path):
     (tmp_path / "g.csv").write_bytes(body.encode("gbk"))
     assert load_points(str(tmp_path / "u.csv")) == load_points(str(tmp_path / "g.csv"))
     assert load_points(str(tmp_path / "u.csv"))[0]["desc"] == "A磨一次风量"
+
+
+def test_var_reference_issues_forward_and_undefined():
+    from src.dsl import var_reference_issues
+
+    text = ("DPU3001.AI010101 = $later + 1\n"
+            "$later = DPU3001.AQ010101\n"
+            "DPU3001.AI010102 = $nope\n"
+            "$m = CCS_1000(1, 1, 1)\n"
+            "DPU3001.AI010103 = $m.NE\n")
+    got = {(i["line"], i["var"], i["kind"]) for i in var_reference_issues(text)}
+    assert got == {(1, "$later", "forward"), (3, "$nope", "undefined")}

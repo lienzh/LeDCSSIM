@@ -617,6 +617,18 @@ def api_script_validate():
             uniq = "".join(sorted(set(bads)))
             warnings.append({"line": i,
                 "msg": f"全角字符 {uniq} (建议改半角, 否则容易混乱)"})
+    # $var 引用顺序: 前向引用 (滞后一周期) / 未定义 (永不执行); 同一行多条合并
+    var_msgs: dict = {}
+    for it in dsl.var_reference_issues(content):
+        if it["kind"] == "forward":
+            m = f"{it['var']} 在第 {it['def_line']} 行才定义: 本行读到的是上一周期值"
+        else:
+            m = f"{it['var']} 未定义: 本行永远不会执行"
+        var_msgs.setdefault(it["line"], [])
+        if m not in var_msgs[it["line"]]:
+            var_msgs[it["line"]].append(m)
+    for ln, ms in sorted(var_msgs.items()):
+        warnings.append({"line": ln, "msg": "; ".join(ms)})
     return jsonify({"ok": True,
                     "errors": errors, "count": len(errors),
                     "warnings": warnings, "warn_count": len(warnings)})

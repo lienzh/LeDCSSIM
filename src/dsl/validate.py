@@ -14,7 +14,7 @@ from src.textio import read_table_text
 from src.models.dsl_registry import MODEL_FACTORIES
 
 from .evaluator import collect_funcs, collect_nodes
-from .parser import parse_script
+from .parser import iter_logical_lines, parse_script
 
 
 def _point_dpu_from_csv_name(stem: str) -> str:
@@ -70,6 +70,48 @@ def _node_hw_key(node: str):
     m = re.match(r"^([A-Z]+)\d+$", parts[2])
     code = m.group(1) if m else "?"
     return (parts[0].upper(), f"HW.{parts[2]}.PV", code)
+
+
+def _var_refs(expr, out: set) -> None:
+    """表达式里引用的中间变量 ($YQ3.PST 记为 $YQ3)"""
+    if isinstance(expr, tuple):
+        for arg in expr[1]:
+            _var_refs(arg, out)
+    elif isinstance(expr, str) and expr.startswith("$"):
+        out.add(expr.split(".", 1)[0])
+
+
+def var_reference_issues(text: str) -> list:
+    """按逻辑行检查 $var 引用顺序 (不连 OPC, 不需要点表).
+
+    返回 [{line, lhs, var, kind, def_line}]:
+      kind="forward"   — 引用时该变量还没定义 (定义在后面的行): 本行每周期读到上一周期值, 首周期跳过
+      kind="undefined" — 整个脚本都没定义该变量: 本行永远不会执行
+    解析失败的行忽略 (由语法检查报).
+    """
+    first_def = {}
+    lines = []
+    for ln, logical in iter_logical_lines(text):
+        try:
+            pairs = parse_script(logical)
+        except Exception:
+            continue
+        lines.append((ln, pairs))
+        for lhs, _rhs in pairs:
+            if lhs.startswith("$") and lhs not in first_def:
+                first_def[lhs] = ln
+    issues = []
+    for ln, pairs in lines:
+        for lhs, rhs in pairs:
+            refs: set = set()
+            _var_refs(rhs, refs)
+            for var in sorted(refs):
+                d = first_def.get(var)
+                if d is None:
+                    issues.append({"line": ln, "lhs": lhs, "var": var, "kind": "undefined", "def_line": None})
+                elif d > ln:
+                    issues.append({"line": ln, "lhs": lhs, "var": var, "kind": "forward", "def_line": d})
+    return issues
 
 
 def validate_project_script(text: Optional[str] = None, project_paths=None) -> dict:
@@ -153,6 +195,20 @@ def validate_project_script(text: Optional[str] = None, project_paths=None) -> d
             "type": "model_factory_mismatch",
             "message": f"工程要求 {expected_factory}, 脚本使用 {used_factories}",
         })
+
+    # $var 引用顺序: 前向引用 (滞后一周期) / 未定义 (永不执行)
+    seen = set()
+    for it in var_reference_issues(text):
+        key = (it["lhs"], it["var"])
+        if key in seen:
+            continue
+        seen.add(key)
+        if it["kind"] == "forward":
+            msg = (f"第 {it['line']} 行引用 {it['var']}, 但它在第 {it['def_line']} 行才定义: "
+                   f"每周期读到的是上一周期值, 首周期该行跳过")
+        else:
+            msg = f"第 {it['line']} 行引用的 {it['var']} 全脚本未定义: 该行永远不会执行"
+        warnings.append({"type": f"{it['kind']}_var", "node": it["lhs"], "message": msg})
 
     var_count = sum(1 for lhs, _rhs in pairs if isinstance(lhs, str) and lhs.startswith("$"))
     opc_lhs = len(pairs) - var_count

@@ -16,7 +16,7 @@ from .parser import parse_script, parse_rhs, iter_logical_lines
 from .evaluator import (
     EvalState, ModelHandle, eval_rhs, make_hashable, collect_nodes, collect_funcs,
 )
-from .validate import validate_project_script
+from .validate import validate_project_script, var_reference_issues
 
 __all__ = [
     "ParseError", "SkipCycle",
@@ -24,5 +24,5 @@ __all__ = [
     "FUNC_ARITY", "SUPPORTED_FUNCS", "function_catalog",
     "parse_script", "parse_rhs", "iter_logical_lines",
     "EvalState", "ModelHandle", "eval_rhs", "make_hashable", "collect_nodes", "collect_funcs",
-    "validate_project_script",
+    "validate_project_script", "var_reference_issues",
 ]
