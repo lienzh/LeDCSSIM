@@ -605,18 +605,15 @@ def api_script_validate():
             uniq = "".join(sorted(set(bads)))
             warnings.append({"line": i,
                 "msg": f"全角字符 {uniq} (建议改半角, 否则容易混乱)"})
-    # $var 引用顺序: 前向引用 (滞后一周期) / 未定义 (永不执行); 同一行多条合并
-    var_msgs: dict = {}
+    # $var 引用: 前向引用 (滞后一周期) / 未定义或自引用 (永不执行)
     for it in dsl.var_reference_issues(content):
-        if it["kind"] == "forward":
-            m = f"{it['var']} 在第 {it['def_line']} 行才定义: 本行读到的是上一周期值"
-        else:
-            m = f"{it['var']} 未定义: 本行永远不会执行"
-        var_msgs.setdefault(it["line"], [])
-        if m not in var_msgs[it["line"]]:
-            var_msgs[it["line"]].append(m)
-    for ln, ms in sorted(var_msgs.items()):
-        warnings.append({"line": ln, "msg": "; ".join(ms)})
+        warnings.append({"line": it["line"], "msg": dsl.var_issue_message(it, with_line=False)})
+    # 前端按行号只显示一条: 同一行的多条警告合并
+    merged: dict = {}
+    for w in warnings:
+        if w["msg"] not in merged.setdefault(w["line"], []):
+            merged[w["line"]].append(w["msg"])
+    warnings = [{"line": ln, "msg": "; ".join(ms)} for ln, ms in sorted(merged.items())]
     return jsonify({"ok": True,
                     "errors": errors, "count": len(errors),
                     "warnings": warnings, "warn_count": len(warnings)})
@@ -1393,7 +1390,8 @@ def run(host: str = "127.0.0.1", port: int = 5002, debug: bool = False) -> None:
         sh = logging.StreamHandler()
         sh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         root.addHandler(sh)
-    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    if not debug:
+        logging.getLogger("werkzeug").setLevel(logging.WARNING)
     print(f"LeDCSSIM viewer — http://{host}:{port}/script")
     print(f"  工程: {proj.get_active()}  (Ctrl-C 退出)")
     # 启动后台 OPC 探活线程 — UI 顶栏的 🟢/🔴 状态点用它

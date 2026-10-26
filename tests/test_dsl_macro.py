@@ -84,3 +84,65 @@ def test_validate_api_accepts_template_script():
 
     r = app.test_client().post("/api/script/validate", json={"content": MILL + "USE MILL(A, DPU3002)\n"})
     assert r.status_code == 200 and r.get_json()["errors"] == []
+
+
+# ---------- 第二轮审查回归 ----------
+
+def test_self_and_cyclic_refs_reported_as_never_executing():
+    issues = var_reference_issues(
+        "$x = $x + 1\n"
+        "$a = $b + 1\n"
+        "$b = $a\n"
+        "$ok = $late\n"
+        "$late = 1\n")
+    got = {(i["line"], i["var"], i["kind"]) for i in issues}
+    assert (1, "$x", "cycle") in got
+    assert (2, "$b", "cycle") in got and (3, "$a", "cycle") in got
+    assert (4, "$late", "forward") in got
+
+
+def test_braces_in_plain_line_ok_even_when_script_uses_include(tmp_path):
+    (tmp_path / "m.dsl").write_text(MILL, encoding="utf-8")
+    pairs = parse_script("INCLUDE m.dsl\nDPU3013.AI010502(流量{A侧}) = 1\n", include_dirs=[tmp_path])
+    assert len(pairs) == 1
+
+
+def test_gbk_include_file_is_read(tmp_path):
+    (tmp_path / "g.dsl").write_bytes(("# 中文注释\n" + MILL).encode("gbk"))
+    assert len(parse_script("INCLUDE g.dsl\nUSE MILL(A, DPU3002)\n", include_dirs=[tmp_path])) == 2
+
+
+@pytest.mark.parametrize("name", ["\\\\Windows\\\\win.ini", "/etc/x", "C:x.dsl", "C:\\\\x.dsl", "..\\\\x.dsl", "a/../../x.dsl"])
+def test_include_rejects_paths_outside_search_dirs(tmp_path, name):
+    with pytest.raises(ParseError) as e:
+        parse_script(f"INCLUDE {name}\n", include_dirs=[tmp_path])
+    assert "相对路径" in str(e.value)
+
+
+def test_expansion_size_is_capped(monkeypatch):
+    import src.dsl.macro as m
+    monkeypatch.setattr(m, "MAX_LINES", 5000)
+    text = "".join(f"DEFINE T{i}()\n" + f"USE T{i+1}()\n" * 10 + "END\n" for i in range(7))
+    text += "DEFINE T7()\n$v = 1\nEND\nUSE T0()\n"
+    with pytest.raises(ParseError) as e:
+        parse_script(text)
+    assert str(m.MAX_LINES) in str(e.value)
+
+
+def test_numeric_signal_codes_in_kks_yaml_match():
+    from src.prep.io_pairing import pair_analog
+    pts = [
+        {"name": "HW.AI000001.PV", "code": "AI", "desc": "x", "kks": "30HAG21AA1018"},
+        {"name": "HW.AI000002.PV", "code": "AI", "desc": "x", "kks": "30HAG21AA1019"},
+        {"name": "HW.AQ000001.PV", "code": "AQ", "desc": "x", "kks": "30HAG21AA1010"},
+    ]
+    a = pair_analog(pts, "DPU3013", {"signal_pairs": {1010: 1019}})
+    assert a[0]["fb"] == "HW.AI000002.PV"
+
+
+def test_validate_api_merges_warnings_on_same_line():
+    from src.viewer.app import app
+    r = app.test_client().post("/api/script/validate",
+                               json={"content": "DPU3001.AI010101 = $late + $nope\n$late = 1\n"})
+    w = [x for x in r.get_json()["warnings"] if x["line"] == 1]
+    assert len(w) == 1 and "$late" in w[0]["msg"] and "$nope" in w[0]["msg"]

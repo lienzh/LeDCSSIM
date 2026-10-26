@@ -300,9 +300,11 @@ def _backup_nt_file(path: Path, backup_root: Path, reason: str, nt_home: Path) -
 
 def _nt6000_home(project_paths) -> Optional[Path]:
     attr = getattr(project_paths, "nt6000_home", None)
-    candidates = []
     if attr:
-        candidates.append(Path(attr))
+        # 工程显式指定了安装目录: 只认它, 不存在就失败, 绝不回退去写另一套安装
+        p = Path(attr)
+        return p if p.exists() and (p / "project").exists() else None
+    candidates = []
     env = os.environ.get("NT6000_HOME")
     if env:
         candidates.append(Path(env))
@@ -317,7 +319,10 @@ def _nt6000_tag_paths(project_paths, dpu: str) -> tuple[list[Path], list[dict], 
     """定位 NT6000 project/temp/target 三份 tag.csv。"""
     home = _nt6000_home(project_paths)
     if home is None:
-        return [], [{"dpu": dpu, "reason": "未找到 NT6000_HOME 或 D:/NT6000V5"}], None
+        configured = getattr(project_paths, "nt6000_home", None)
+        reason = (f"project.yaml 指定的 nt6000_home 不存在或无 project 目录: {configured}"
+                  if configured else "未找到 NT6000_HOME 或 D:/NT6000V5")
+        return [], [{"dpu": dpu, "reason": reason}], None
 
     ndpu = normalize_dpu(dpu)
     nt_proj = getattr(project_paths, "nt6000_project", None) or "*"

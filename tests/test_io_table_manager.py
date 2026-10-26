@@ -292,3 +292,13 @@ def test_project_yaml_nt6000_fields(tmp_path, monkeypatch):
         "nt6000_home: D:/NT6000V5\nnt6000_project: demo\nnt6000_network: network3\n", encoding="utf-8")
     p = prj.paths("demo")
     assert (p.nt6000_home, p.nt6000_project, p.nt6000_network) == ("D:/NT6000V5", "demo", "network3")
+
+
+def test_configured_nt6000_home_missing_does_not_fall_back(tmp_path, monkeypatch):
+    pp = _paths(tmp_path)
+    pp.nt6000_home = tmp_path / "not_there"
+    monkeypatch.setenv("NT6000_HOME", str(tmp_path / "other"))
+    (tmp_path / "other" / "project").mkdir(parents=True)
+    assert mgr._nt6000_home(pp) is None
+    _paths_, warnings, _home = mgr._nt6000_tag_paths(pp, "DPU3001")
+    assert "nt6000_home" in warnings[0]["reason"]

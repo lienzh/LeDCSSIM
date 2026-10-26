@@ -53,7 +53,9 @@ def _kks_rules(kks: Optional[dict]):
     """kks 配置 -> (设备根正则, {指令信号码: 反馈信号码}). 缺省 = 原 YQ3 规则, 无信号对."""
     kks = kks or {}
     rx = kks.get("device_regex")
-    return (re.compile(rx) if rx else DEV), dict(kks.get("signal_pairs") or {})
+    # yaml 里不加引号的数字码 (1010: 1019) 会读成 int, 统一转成字符串再比
+    pairs = {str(k): str(v) for k, v in (kks.get("signal_pairs") or {}).items()}
+    return (re.compile(rx) if rx else DEV), pairs
 
 
 def _group_by_device_root(pts: List[dict], dev_re=DEV) -> Dict[str, list]:

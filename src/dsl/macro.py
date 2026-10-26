@@ -14,8 +14,10 @@
 """
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Dict, List, Optional, Sequence, Tuple
+
+from src.textio import decode_table_bytes
 
 from .errors import ParseError
 
@@ -27,6 +29,7 @@ _KEYWORD_RE = re.compile(r"^\s*(DEFINE|USE|END|INCLUDE)\b", re.M)
 _PARAM_RE = re.compile(r"^[A-Za-z_]\w*$")
 _ARG_RE = re.compile(r"^[\w.\-]+$")
 MAX_DEPTH = 8
+MAX_LINES = 200_000     # 展开后总行数上限 (防嵌套扇出爆炸)
 
 
 @dataclass(frozen=True)
@@ -78,8 +81,9 @@ def expand(text: str, include_dirs: Optional[Sequence[Path]] = None) -> Tuple[st
         raise ParseError(f"第 {main_line} 行{msg}")
 
     def _resolve_include(name: str, main_line: int) -> Path:
-        if Path(name).is_absolute() or ".." in Path(name).parts:
-            _err(main_line, f" INCLUDE 只接受相对路径: {name!r}")
+        win, posix = PureWindowsPath(name), PurePosixPath(name)
+        if win.drive or win.root or posix.root or ".." in win.parts or ".." in posix.parts:
+            _err(main_line, f" INCLUDE 只接受工程目录/模板库内的相对路径: {name!r}")
         dirs = list(include_dirs) if include_dirs is not None else default_include_dirs()
         for d in dirs:
             p = Path(d) / name
@@ -104,7 +108,10 @@ def expand(text: str, include_dirs: Optional[Sequence[Path]] = None) -> Tuple[st
                     if depth >= MAX_DEPTH:
                         _err(main_ln, " INCLUDE 嵌套过深")
                     included.add(key)
-                    sub = path.read_text(encoding="utf-8-sig").splitlines()
+                    try:
+                        sub = decode_table_bytes(path.read_bytes()).splitlines()   # UTF-8 优先, 否则 GBK
+                    except OSError as e:
+                        _err(main_ln, f" INCLUDE 读取失败 {path}: {e}")
                     out.extend(_collect(sub, path.name, lambda _l, m=main_ln: m, depth + 1))
                 i += 1
                 continue
@@ -136,7 +143,7 @@ def expand(text: str, include_dirs: Optional[Sequence[Path]] = None) -> Tuple[st
 
     body_lines = _collect(lines, "", lambda l: l, 0)
 
-    def _use(name: str, args: List[str], main_ln: int, depth: int, chain: str) -> List[Tuple[str, Origin]]:
+    def _use(name: str, args: List[str], main_ln: int, depth: int, chain: str) -> List[Tuple[str, Origin, bool]]:
         if depth > MAX_DEPTH:
             _err(main_ln, f" 模板嵌套过深 ({chain})")
         tpl = templates.get(name)
@@ -155,24 +162,28 @@ def expand(text: str, include_dirs: Optional[Sequence[Path]] = None) -> Tuple[st
             m_use = _USE_RE.match(text)
             if m_use:
                 out.extend(_use(m_use.group(1), _split_args(m_use.group(2)), main_ln, depth + 1, here))
-                continue
-            where = f"{label} " if label else ""
-            out.append((text, Origin(main_ln, f"{here}, 模板 {where}第 {src_ln} 行")))
+            else:
+                where = f"{label} " if label else ""
+                out.append((text, Origin(main_ln, f"{here}, 模板 {where}第 {src_ln} 行"), True))
+            if len(out) > MAX_LINES:
+                _err(main_ln, f" 模板展开超过 {MAX_LINES} 行 ({here}), 检查嵌套 USE")
         return out
 
-    result: List[Tuple[str, Origin]] = []
+    result: List[Tuple[str, Origin, bool]] = []      # (文本, 出处, 是否来自模板体)
     for raw, origin, _label, _ln in body_lines:
         m_use = _USE_RE.match(raw)
         if m_use:
             result.extend(_use(m_use.group(1), _split_args(m_use.group(2)), origin.line, 1, ""))
+            if len(result) > MAX_LINES:
+                _err(origin.line, f" 模板展开超过 {MAX_LINES} 行, 检查嵌套 USE")
         else:
-            result.append((raw, origin))
+            result.append((raw, origin, False))
 
-    left = [t for t, _o in result if "{" in t and re.search(r"\{[A-Za-z_]\w*\}", t.split("#", 1)[0])]
-    if left:
-        bad = next(o for t, o in result if t in left)
-        _err(bad.line, f" 模板占位符没有被替换: {left[0].strip()!r} ({bad.note})")
-    return "\n".join(t for t, _o in result), [o for _t, o in result]
+    # 只检查模板体展开出的行: 普通行描述里的 {..} (如 "流量{A侧}") 不受影响
+    for t, o, from_tpl in result:
+        if from_tpl and "{" in t and re.search(r"\{[A-Za-z_]\w*\}", t.split("#", 1)[0]):
+            _err(o.line, f" 模板占位符没有被替换: {t.strip()!r} ({o.note})")
+    return "\n".join(t for t, _o, _f in result), [o for _t, o, _f in result]
 
 
 def describe(origin: Origin) -> str:
