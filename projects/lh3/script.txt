@@ -302,88 +302,36 @@ $LH3_Nref(DCS负荷参考) = MAX(DPU3012.AQ050205(发电机当前有功功率), 
 # 5. 设备/阀门模型层
 # ================================================================================
 # 可复用设备行为模型。禁止直接引用 DPU 点。
-# --- 给煤机/磨煤机运行状态 ---
-$Feeder_A_Run = RS($Feeder_A_StartCmd, $Feeder_A_StopCmd)
-$Mill_A_Run = RS($Mill_A_StartCmd, $Mill_A_StopCmd)
-$Feeder_B_Run = RS($Feeder_B_StartCmd, $Feeder_B_StopCmd)
-$Mill_B_Run = RS($Mill_B_StartCmd, $Mill_B_StopCmd)
-$Feeder_C_Run = RS($Feeder_C_StartCmd, $Feeder_C_StopCmd)
-$Mill_C_Run = RS($Mill_C_StartCmd, $Mill_C_StopCmd)
-$Feeder_D_Run = RS($Feeder_D_StartCmd, $Feeder_D_StopCmd)
-$Mill_D_Run = RS($Mill_D_StartCmd, $Mill_D_StopCmd)
-$Feeder_E_Run = RS($Feeder_E_StartCmd, $Feeder_E_StopCmd)
-$Mill_E_Run = RS($Mill_E_StartCmd, $Mill_E_StopCmd)
-$Feeder_F_Run = RS($Feeder_F_StartCmd, $Feeder_F_StopCmd)
-$Mill_F_Run = RS($Mill_F_StartCmd, $Mill_F_StopCmd)
+# 设备组模型来自平台模板库 config/dsl_lib/ (查看展开结果: py -3.12 -m src.cli expand -n)。
+INCLUDE coal_mill.dsl
+INCLUDE fan.dsl
 
-# --- 变频器/隔离门/风机状态 ---
-$MillInv_C_Run = RS($MillInv_C_StartCmd, $MillInv_C_StopCmd)
-$MillInv_C_Freq = $MillInv_C_FreqCmd
-$MillInv_C_Current = SEL($MillInv_C_Run, $MillInv_C_FreqCmd * 15.2, 0)
-$MillInv_F_Run = RS($MillInv_F_StartCmd, $MillInv_F_StopCmd)
-$MillInv_F_Freq = $MillInv_F_FreqCmd
-$MillInv_F_Current = SEL($MillInv_F_Run, $MillInv_F_FreqCmd * 15.2, 0)
-$PAFan_A_Run = RS($PAFan_A_StartCmd, $PAFan_A_StopCmd)
-$FDFan_A_Run = RS($FDFan_A_StartCmd, $FDFan_A_StopCmd)
-$IDFan_A_Run = RS($IDFan_A_StartCmd, $IDFan_A_StopCmd)
-$PAFan_B_Run = RS($PAFan_B_StartCmd, $PAFan_B_StopCmd)
-$FDFan_B_Run = RS($FDFan_B_StartCmd, $FDFan_B_StopCmd)
-$IDFan_B_Run = RS($IDFan_B_StartCmd, $IDFan_B_StopCmd)
+# --- 磨煤机变频器 (C/F 磨; 须在磨组之前, 磨组判给煤用变频器运行信号) ---
+USE MILL_INVERTER(C)
+USE MILL_INVERTER(F)
 
-# --- 阀门/动叶位置模型: 当前阶段直通, 后续可替换为 LAG。 ---
-$PAFan_A_VanePos = $PAFan_A_VaneCmd
-$FDFan_A_VanePos = $FDFan_A_VaneCmd
-$IDFan_A_VanePos = $IDFan_A_VaneCmd
-$PAFan_B_VanePos = $PAFan_B_VaneCmd
-$FDFan_B_VanePos = $FDFan_B_VaneCmd
-$IDFan_B_VanePos = $IDFan_B_VaneCmd
+# --- 磨煤机组: 运行状态 / 给煤量 / 一次风量 / 出口温度 ---
+USE COAL_MILL(A, Mill)
+USE COAL_MILL(B, Mill)
+USE COAL_MILL(C, MillInv)
+USE COAL_MILL(D, Mill)
+USE COAL_MILL(E, Mill)
+USE COAL_MILL(F, MillInv)
+
+# --- 送风机/引风机/一次风机: 运行状态 + 动叶位置 ---
+USE FAN(PAFan, A)
+USE FAN(FDFan, A)
+USE FAN(IDFan, A)
+USE FAN(PAFan, B)
+USE FAN(FDFan, B)
+USE FAN(IDFan, B)
 
 # ================================================================================
 # 6. 过程量模型层
 # ================================================================================
 # 可复用过程量模型。禁止直接引用 DPU 点。
-# --- 给煤量模型: 磨运行且给煤机运行时, 瞬时给煤量跟随给煤指令。 ---
-$Mill_A_CoalFlow = SEL(AND($Mill_A_Run, $Feeder_A_Run), $Mill_A_CoalCmd * 0.7, 0)
-$Mill_B_CoalFlow = SEL(AND($Mill_B_Run, $Feeder_B_Run), $Mill_B_CoalCmd * 0.7, 0)
-$Mill_C_CoalFlow = SEL(AND($MillInv_C_Run, $Feeder_C_Run), $Mill_C_CoalCmd * 0.7, 0)
-$Mill_D_CoalFlow = SEL(AND($Mill_D_Run, $Feeder_D_Run), $Mill_D_CoalCmd * 0.7, 0)
-$Mill_E_CoalFlow = SEL(AND($Mill_E_Run, $Feeder_E_Run), $Mill_E_CoalCmd * 0.7, 0)
-$Mill_F_CoalFlow = SEL(AND($MillInv_F_Run, $Feeder_F_Run), $Mill_F_CoalCmd * 0.7, 0)
+# --- 总煤量 ---
 $TotalCoalFlow = $Mill_A_CoalFlow + $Mill_B_CoalFlow + $Mill_C_CoalFlow + $Mill_D_CoalFlow + $Mill_E_CoalFlow + $Mill_F_CoalFlow
-
-# --- 一次风流量模型, 移植 YQ3: 热风门为主, 冷风门折算 0.3; *1000 换算到测点量程 0~600。 ---
-$Mill_A_PAFlow = (0.6 * ($Mill_A_HotCmd + 0.3 * $Mill_A_ColdCmd) * 0.01) ^ 2*1000
-$Mill_B_PAFlow = (0.6 * ($Mill_B_HotCmd + 0.3 * $Mill_B_ColdCmd) * 0.01) ^ 2*1000
-$Mill_C_PAFlow = (0.6 * ($Mill_C_HotCmd + 0.3 * $Mill_C_ColdCmd) * 0.01) ^ 2*1000
-$Mill_D_PAFlow = (0.6 * ($Mill_D_HotCmd + 0.3 * $Mill_D_ColdCmd) * 0.01) ^ 2*1000
-$Mill_E_PAFlow = (0.6 * ($Mill_E_HotCmd + 0.3 * $Mill_E_ColdCmd) * 0.01) ^ 2*1000
-$Mill_F_PAFlow = (0.6 * ($Mill_F_HotCmd + 0.3 * $Mill_F_ColdCmd) * 0.01) ^ 2*1000
-
-# --- 磨煤机出口温度模型, 移植 YQ3: 热风/冷风/煤三流焓平衡 + 60s 一阶滞后。 ---
-$Mill_A_Vsum = MAX($Mill_A_HotCmd + $Mill_A_ColdCmd * 0.8 + $Mill_A_CoalCmd * 0.5, 1.0)
-$Mill_A_Tin = ($Mill_A_HotCmd * 200 + 0.8 * $Mill_A_ColdCmd * 25 + 0.5 * $Mill_A_CoalCmd * 25) / $Mill_A_Vsum
-$Mill_A_Tss = LIMIT($Mill_A_Tin, 30, 150)
-$Mill_A_OutletTemp = LAG($Mill_A_Tss, 60)
-$Mill_B_Vsum = MAX($Mill_B_HotCmd + $Mill_B_ColdCmd * 0.8 + $Mill_B_CoalCmd * 0.5, 1.0)
-$Mill_B_Tin = ($Mill_B_HotCmd * 200 + 0.8 * $Mill_B_ColdCmd * 25 + 0.5 * $Mill_B_CoalCmd * 25) / $Mill_B_Vsum
-$Mill_B_Tss = LIMIT($Mill_B_Tin, 30, 150)
-$Mill_B_OutletTemp = LAG($Mill_B_Tss, 60)
-$Mill_C_Vsum = MAX($Mill_C_HotCmd + $Mill_C_ColdCmd * 0.8 + $Mill_C_CoalCmd * 0.5, 1.0)
-$Mill_C_Tin = ($Mill_C_HotCmd * 200 + 0.8 * $Mill_C_ColdCmd * 25 + 0.5 * $Mill_C_CoalCmd * 25) / $Mill_C_Vsum
-$Mill_C_Tss = LIMIT($Mill_C_Tin, 30, 150)
-$Mill_C_OutletTemp = LAG($Mill_C_Tss, 60)
-$Mill_D_Vsum = MAX($Mill_D_HotCmd + $Mill_D_ColdCmd * 0.8 + $Mill_D_CoalCmd * 0.5, 1.0)
-$Mill_D_Tin = ($Mill_D_HotCmd * 200 + 0.8 * $Mill_D_ColdCmd * 25 + 0.5 * $Mill_D_CoalCmd * 25) / $Mill_D_Vsum
-$Mill_D_Tss = LIMIT($Mill_D_Tin, 30, 150)
-$Mill_D_OutletTemp = LAG($Mill_D_Tss, 60)
-$Mill_E_Vsum = MAX($Mill_E_HotCmd + $Mill_E_ColdCmd * 0.8 + $Mill_E_CoalCmd * 0.5, 1.0)
-$Mill_E_Tin = ($Mill_E_HotCmd * 200 + 0.8 * $Mill_E_ColdCmd * 25 + 0.5 * $Mill_E_CoalCmd * 25) / $Mill_E_Vsum
-$Mill_E_Tss = LIMIT($Mill_E_Tin, 30, 150)
-$Mill_E_OutletTemp = LAG($Mill_E_Tss, 60)
-$Mill_F_Vsum = MAX($Mill_F_HotCmd + $Mill_F_ColdCmd * 0.8 + $Mill_F_CoalCmd * 0.5, 1.0)
-$Mill_F_Tin = ($Mill_F_HotCmd * 200 + 0.8 * $Mill_F_ColdCmd * 25 + 0.5 * $Mill_F_CoalCmd * 25) / $Mill_F_Vsum
-$Mill_F_Tss = LIMIT($Mill_F_Tin, 30, 150)
-$Mill_F_OutletTemp = LAG($Mill_F_Tss, 60)
 
 # --- 炉膛压力模型: 送风/一次风使炉压升高, 引风使炉压降低; 总煤量作为扰动接口。 ---
 $FurnaceAirIn = (($FDFan_A_VanePos + $FDFan_B_VanePos) * 0.7 + ($PAFan_A_VanePos + $PAFan_B_VanePos) * 0.3) * 0.5
@@ -539,6 +487,7 @@ DPU3012.TC010403(汽水分离器出口温度1), DPU3012.TC020403(汽水分离器
 # - 新工程优先处理 0. 手动确认区。
 # - 设备/阀门输入接口和过程量输入接口允许直接引用 DPU 点。
 # - 设备/阀门模型层和过程量模型层禁止直接引用 DPU 点, 以保证可复用。
+# - 多台同类设备的模型用平台模板 (config/dsl_lib/, INCLUDE + USE), 不复制粘贴; 新工程只绑定接口变量。
 # - 反馈写出层允许直接写 DPU 点, 但不得重复 RS/RS_NOT。
 # - 报警/就地/故障/保护动作默认进入设备初始化参数区, 后续按验收需要改为真实模型。
 # - /filtered 和 /simple 当前阶段保持一致, 项目后期再做最终筛选。
