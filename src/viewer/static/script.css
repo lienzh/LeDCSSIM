@@ -73,6 +73,7 @@ header a:hover { text-decoration: underline; }
 .hl-comment { color: #888; font-style: italic; }
 .hl-err     { background: #fee; color: #900; }
 .hl-fn      { color: #06a; font-weight: bold; }
+.hl-macro   { color: #a50; font-weight: bold; }   /* DEFINE / USE / END / INCLUDE */
 .hl-num     { color: #c60; }
 .hl-tag     { color: #048; }
 .hl-var     { color: #90c; font-weight: bold; }   /* 中间变量 $xxx */

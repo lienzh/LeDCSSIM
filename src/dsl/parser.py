@@ -13,6 +13,7 @@ from typing import List, Tuple, Union
 
 from .errors import ParseError
 from .functions import FUNC_ARITY, SUPPORTED_FUNCS
+from .macro import describe, expand
 from .syntax import short_to_full
 
 
@@ -270,7 +271,64 @@ def iter_logical_lines(text: str):
         yield start_ln, "\n".join(buf)
 
 
-def parse_script(text: str) -> List[Tuple[str, Union[str, float]]]:
+def parse_script(text: str, include_dirs=None) -> List[Tuple[str, Union[str, float]]]:
+    """解析脚本: 先展开设备模板 (DEFINE/USE/INCLUDE, 见 macro.py), 再逐逻辑行解析.
+    报错行号指回主脚本 (模板展开行附带出处说明).
+    include_dirs: INCLUDE 搜索目录, 缺省 = 当前工程目录 + config/dsl_lib/
+    """
+    expanded, origins = expand(text, include_dirs)
+    try:
+        return _parse_expanded(expanded)
+    except ParseError as e:
+        raise ParseError(_remap_line(str(e), origins)) from None
+
+
+def _remap_line(msg: str, origins) -> str:
+    """'第 N 行...' (展开后行号) -> 主脚本行号 + 出处"""
+    m = re.match(r"第 (\d+) 行", msg)
+    if not m:
+        return msg
+    n = int(m.group(1))
+    if 1 <= n <= len(origins):
+        return describe(origins[n - 1]) + msg[m.end():]
+    return msg
+
+
+# viewer 编辑器逐行标错时把 "第 1 行..." 前缀去掉 (单个逻辑行解析时行号恒为 1)
+_SINGLE_LINE_PREFIXES = (("第 1 行格式错", "格式错"), ("第 1 行左/右不能为空", "左/右不能为空"),
+                         ("第 1 行左边无效", "左边无效"), ("第 1 行右边无效", "右边无效"))
+
+
+def check_script(text: str, include_dirs=None) -> list:
+    """编辑器用: 逐逻辑行检查, 返回全部错误 [{line, msg}] (line = 主脚本行号), 不在第一个错误处停."""
+    try:
+        expanded, origins = expand(text, include_dirs)
+    except ParseError as e:
+        m = re.match(r"第 (\d+) 行\s*(.*)", str(e), re.S)
+        if m:
+            return [{"line": int(m.group(1)), "msg": m.group(2)}]
+        return [{"line": 1, "msg": str(e)}]
+    errors = []
+    for ln, logical in iter_logical_lines(expanded):
+        stripped = logical.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        origin = origins[ln - 1] if 1 <= ln <= len(origins) else None
+        note = f" [{origin.note}]" if origin is not None and origin.note else ""
+        line = origin.line if origin is not None else ln
+        try:
+            _parse_expanded(logical)
+        except ParseError as e:
+            msg = str(e)
+            for old, new in _SINGLE_LINE_PREFIXES:
+                msg = msg.replace(old, new)
+            errors.append({"line": line, "msg": msg + note})
+        except Exception as e:
+            errors.append({"line": line, "msg": str(e) + note})
+    return errors
+
+
+def _parse_expanded(text: str) -> List[Tuple[str, Union[str, float]]]:
     """
     返回 [(lhs_full_node, rhs)]
         rhs: 字符串(另一个 OPC 节点) 或 float(常数)

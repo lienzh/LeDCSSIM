@@ -4,6 +4,7 @@
     py -3.12 -m src.cli run --duration 60             # 离线: 不连 OPC, 输入取常数 (默认 0, 或 --inputs)
     py -3.12 -m src.cli run --online --duration 60    # 在线: 连 NTVDPU 闭环, 与 viewer【▶ 运行】同一引擎
     py -3.12 -m src.cli verify                        # 联机验证: 批量读脚本引用的全部 OPC 节点
+    py -3.12 -m src.cli expand -n                     # 打印设备模板展开后的脚本
 
 工程:    当前激活工程 (config/active_project.yaml, 与 viewer 顶栏一致); --script 可换脚本文件.
 OPC URL: --opc-url > 工程 opc_endpoints.yaml (与 viewer 顶栏 [本地]/[VM] 共享).
@@ -221,6 +222,23 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0 if total_fail == 0 else 1
 
 
+def _cmd_expand(args: argparse.Namespace) -> int:
+    """打印设备模板展开后的脚本 (核对 DEFINE/USE/INCLUDE 结果)"""
+    from src import project as proj
+    from src.dsl import ParseError, expand_templates
+
+    _setup_output()
+    path = Path(args.script) if args.script else proj.paths().script
+    try:
+        text, origins = expand_templates(path.read_text(encoding="utf-8"))
+    except ParseError as e:
+        print(f"展开失败: {e}", file=sys.stderr)
+        return 2
+    for line, origin in zip(text.splitlines(), origins):
+        print(f"{origin.line:5d}| {line}" if args.line_numbers else line)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="src.cli", description="LeDCSSIM CLI — 跑当前工程的 DSL 脚本")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -241,6 +259,11 @@ def build_parser() -> argparse.ArgumentParser:
     ver.add_argument("--script", default=None, help="脚本文件 (默认当前工程 script.txt)")
     ver.add_argument("--opc-url", dest="opc_url", default=None)
     ver.set_defaults(func=_cmd_verify)
+
+    exp = sub.add_parser("expand", help="打印设备模板 (DEFINE/USE/INCLUDE) 展开后的脚本")
+    exp.add_argument("--script", default=None, help="脚本文件 (默认当前工程 script.txt)")
+    exp.add_argument("-n", "--line-numbers", action="store_true", help="每行前标主脚本行号")
+    exp.set_defaults(func=_cmd_expand)
     return p
 
 

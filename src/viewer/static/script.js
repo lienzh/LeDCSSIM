@@ -203,6 +203,11 @@ function hlLine(raw) {
   if (trimmed.startsWith('#')) {
     return `<span class="hl-comment">${escHtml2(raw)}</span>`;
   }
+  // 设备模板关键字行: DEFINE 名(形参) / USE 名(实参) / END / INCLUDE 文件
+  const mk = raw.match(/^(\s*)(DEFINE|USE|END|INCLUDE)\b(.*)$/);
+  if (mk) {
+    return escHtml2(mk[1]) + `<span class="hl-macro">${mk[2]}</span>` + escHtml2(mk[3]);
+  }
   // 行尾 # 注释
   let codeRaw = raw, cmtRaw = '';
   const m = raw.match(/(\s+#.*)$/);

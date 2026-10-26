@@ -14,6 +14,7 @@ from src.textio import read_table_text
 from src.models.dsl_registry import MODEL_FACTORIES
 
 from .evaluator import collect_funcs, collect_nodes
+from .macro import expand
 from .parser import iter_logical_lines, parse_script
 
 
@@ -81,36 +82,46 @@ def _var_refs(expr, out: set) -> None:
         out.add(expr.split(".", 1)[0])
 
 
-def var_reference_issues(text: str) -> list:
-    """按逻辑行检查 $var 引用顺序 (不连 OPC, 不需要点表).
+def var_reference_issues(text: str, include_dirs=None) -> list:
+    """按逻辑行检查 $var 引用顺序 (不连 OPC, 不需要点表). 模板先展开再查.
 
-    返回 [{line, lhs, var, kind, def_line}]:
-      kind="forward"   — 引用时该变量还没定义 (定义在后面的行): 本行每周期读到上一周期值, 首周期跳过
+    返回 [{line, lhs, var, kind, def_line}] (行号均为主脚本行号):
+      kind="forward"   — 引用时该变量还没定义 (定义在后面): 本行每周期读到上一周期值, 首周期跳过
       kind="undefined" — 整个脚本都没定义该变量: 本行永远不会执行
     解析失败的行忽略 (由语法检查报).
     """
-    first_def = {}
+    try:
+        expanded, origins = expand(text, include_dirs)
+    except Exception:
+        return []        # 模板展开错误由语法检查报
+
+    def main_line(eln):
+        return origins[eln - 1].line if 1 <= eln <= len(origins) else eln
+
+    first_def = {}       # var -> 展开后行号 (求值顺序以展开后为准)
     lines = []
-    for ln, logical in iter_logical_lines(text):
+    for eln, logical in iter_logical_lines(expanded):
         try:
-            pairs = parse_script(logical)
+            pairs = parse_script(logical, include_dirs=[])
         except Exception:
             continue
-        lines.append((ln, pairs))
+        lines.append((eln, pairs))
         for lhs, _rhs in pairs:
             if lhs.startswith("$") and lhs not in first_def:
-                first_def[lhs] = ln
+                first_def[lhs] = eln
     issues = []
-    for ln, pairs in lines:
+    for eln, pairs in lines:
         for lhs, rhs in pairs:
             refs: set = set()
             _var_refs(rhs, refs)
             for var in sorted(refs):
                 d = first_def.get(var)
                 if d is None:
-                    issues.append({"line": ln, "lhs": lhs, "var": var, "kind": "undefined", "def_line": None})
-                elif d > ln:
-                    issues.append({"line": ln, "lhs": lhs, "var": var, "kind": "forward", "def_line": d})
+                    issues.append({"line": main_line(eln), "lhs": lhs, "var": var,
+                                   "kind": "undefined", "def_line": None})
+                elif d > eln:
+                    issues.append({"line": main_line(eln), "lhs": lhs, "var": var,
+                                   "kind": "forward", "def_line": main_line(d)})
     return issues
 
 
@@ -123,8 +134,9 @@ def validate_project_script(text: Optional[str] = None, project_paths=None) -> d
     if text is None:
         text = pp.script.read_text(encoding="utf-8")
 
+    inc_dirs = [pp.root, Path("config/dsl_lib")]
     try:
-        pairs = parse_script(text)
+        pairs = parse_script(text, include_dirs=inc_dirs)
     except Exception as e:
         return {
             "ok": False,
@@ -198,7 +210,7 @@ def validate_project_script(text: Optional[str] = None, project_paths=None) -> d
 
     # $var 引用顺序: 前向引用 (滞后一周期) / 未定义 (永不执行)
     seen = set()
-    for it in var_reference_issues(text):
+    for it in var_reference_issues(text, inc_dirs):
         key = (it["lhs"], it["var"])
         if key in seen:
             continue

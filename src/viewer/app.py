@@ -575,26 +575,14 @@ def api_script_validate():
     # 描述括号里的全角不算 — 描述允许任意中文, 否则全是误报
     DESC_PAREN_RE = _re.compile(r"\([^()（）]*\)|（[^()（）]*）")
     FULLWIDTH_CHARS = "（），；：。？！"
-    for i, logical_line in dsl.iter_logical_lines(content):
-        stripped = logical_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        try:
-            dsl.parse_script(logical_line)
-        except dsl.ParseError as e:
-            msg = str(e)
-            msg = msg.replace("第 1 行格式错", "格式错")\
-                     .replace("第 1 行左/右不能为空", "左/右不能为空")\
-                     .replace("第 1 行左边无效", "左边无效")\
-                     .replace("第 1 行右边无效", "右边无效")
-            errors.append({"line": i, "msg": msg})
-            continue
-        except Exception as e:
-            errors.append({"line": i, "msg": str(e)})
-            continue
+    # 语法错误: 先展开设备模板, 再逐逻辑行解析; 行号指回编辑器里的行
+    errors.extend(dsl.check_script(content))
     for i, line in enumerate(content.splitlines(), 1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
+            continue
+        # 模板关键字行不做全角检查 (DEFINE 体内照常检查)
+        if re.match(r"(DEFINE|USE|END|INCLUDE)\b", stripped):
             continue
         # 警告: 全角字符. 但描述括号里的全角不算, 先把描述抠掉再扫
         # 行尾 # 注释里的也不算
