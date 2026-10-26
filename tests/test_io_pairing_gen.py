@@ -56,3 +56,24 @@ def test_generate_aggregates_directory(tmp_path):
     data = generate(str(tmp_path))
     assert "analog" in data
     assert len(data["analog"]) == 1
+
+
+def test_vgb_style_kks_config_pairs_by_signal_code():
+    """LH3 风格 KKS (12 位设备根 + 信号码): 指令 XB11 应配 XB12 位置反馈, 而不是组内第一个 AI (电流 XQ01)"""
+    kks = {"device_regex": r"^(\d{2}[A-Z]{3}\d{2}[A-Z]{2}\d{3})([A-Z]{2,3}\d{2})$",
+           "signal_pairs": {"XB11": "XB12", "XB91": "XB01", "XB92": "XB02"}}
+    pts = [
+        {"name": "HW.AI010105.PV", "code": "AI", "desc": "A给煤机电流", "kks": "30HFB10AF001XQ01"},
+        {"name": "HW.AI030203.PV", "code": "AI", "desc": "A给煤机瞬时给煤量", "kks": "30HFB10AF001XB12"},
+        {"name": "HW.AQ030303.PV", "code": "AQ", "desc": "A给煤机给煤指令", "kks": "30HFB10AF001XB11"},
+        {"name": "HW.DI040401.PV", "code": "DI", "desc": "A给煤机运行", "kks": "30HFB10AF001XB01"},
+        {"name": "HW.DI040405.PV", "code": "DI", "desc": "A给煤机停止", "kks": "30HFB10AF001XB02"},
+        {"name": "HW.DQ040613.PV", "code": "DQ", "desc": "A给煤机启指令", "kks": "30HFB10AF001XB91"},
+        {"name": "HW.DQ040614.PV", "code": "DQ", "desc": "A给煤机停指令", "kks": "30HFB10AF001XB92"},
+    ]
+    assert pair_analog(pts, "DPU3002") == []                      # 默认 (YQ3) 规则认不出
+    a = pair_analog(pts, "DPU3002", kks)
+    assert [(p["cmd"], p["fb"]) for p in a] == [("HW.AQ030303.PV", "HW.AI030203.PV")]
+    from src.prep.io_pairing import pair_digital
+    d = {p["cmd"]: p["fb"] for p in pair_digital(pts, "DPU3002", kks)}
+    assert d == {"HW.DQ040613.PV": "HW.DI040401.PV", "HW.DQ040614.PV": "HW.DI040405.PV"}

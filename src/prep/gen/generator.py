@@ -115,11 +115,14 @@ def generate(project_paths=None) -> str:
                 desc_map[(dpu, r[1].strip())] = r[2].strip()
         all_points[dpu] = load_points(str(fn))
 
+    GROUP_LEN = int(rules.kks["group_len"])        # KKS 前 N 位 = 同一设备 (drivers/kks.yaml)
+    CMD_POOL_LEN = int(rules.kks["cmd_pool_len"])
+
     # 配对
     pairs_a, pairs_d = [], []
     for dpu, pts in all_points.items():
-        pairs_a.extend(pair_analog(pts, dpu))
-        pairs_d.extend(pair_digital(pts, dpu))
+        pairs_a.extend(pair_analog(pts, dpu, rules.kks))
+        pairs_d.extend(pair_digital(pts, dpu, rules.kks))
 
     # 已配对点集合 (用于过滤未配对)
     paired = set()
@@ -165,7 +168,7 @@ def generate(project_paths=None) -> str:
     for dpu, pts in all_points.items():
         for p in pts:
             if p["code"] == "DQ" and not is_soft(p):
-                kr = (p.get("kks", "") or "")[:12]
+                kr = (p.get("kks", "") or "")[:CMD_POOL_LEN]
                 if kr:
                     dq_by_dpu_kks.setdefault((dpu, kr), []).append(p)
 
@@ -225,7 +228,7 @@ def generate(project_paths=None) -> str:
             if _should_skip_pt(p): continue
             desc = (p.get("desc","") or "").strip()
             if p["code"] not in ("DQ", "DI", "AQ", "AI"): continue
-            kks_root = (p.get("kks","") or "")[:9]
+            kks_root = (p.get("kks","") or "")[:GROUP_LEN]
             if not kks_root: continue   # 无 KKS 跳过
 
             # 白名单匹配 (描述必须含白名单关键词)

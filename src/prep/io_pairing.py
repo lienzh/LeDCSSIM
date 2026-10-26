@@ -12,14 +12,15 @@ import csv
 import glob
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from src.textio import read_table_text
 
 # 点名: HW.<2字母><数字>.PV
 PT = re.compile(r"^HW\.([A-Z]{2})(\d+)\.PV")
-# 现场设备 KKS: 30HAG21AA + 信号位
-DEV = re.compile(r"^(\d{2}[A-Z]{3}\d{2}[A-Z]{2})(\d+)$")
+# 现场设备 KKS 默认规则 (YQ3 风格): 30HAG21AA + 信号位. 工程可在 drivers/kks.yaml 覆盖
+DEFAULT_DEVICE_REGEX = r"^(\d{2}[A-Z]{3}\d{2}[A-Z]{2})(\d+)$"
+DEV = re.compile(DEFAULT_DEVICE_REGEX)
 # 软点/通讯/备用/设定 关键词（描述层面剔除）
 SOFT_KW = ["备用", "模件第", "TEST", "TO CCS", "来自DPU", "至PECCS",
            "需确认", "描述文本", "心跳", "SOC", "设定"]
@@ -48,28 +49,47 @@ def is_soft(p: dict) -> bool:
     return any(k in p["desc"] for k in SOFT_KW)
 
 
-def _group_by_device_root(pts: List[dict]) -> Dict[str, list]:
-    """按 KKS 设备根分组,剔除软点"""
+def _kks_rules(kks: Optional[dict]):
+    """kks 配置 -> (设备根正则, {指令信号码: 反馈信号码}). 缺省 = 原 YQ3 规则, 无信号对."""
+    kks = kks or {}
+    rx = kks.get("device_regex")
+    return (re.compile(rx) if rx else DEV), dict(kks.get("signal_pairs") or {})
+
+
+def _group_by_device_root(pts: List[dict], dev_re=DEV) -> Dict[str, list]:
+    """按 KKS 设备根分组,剔除软点. 组内元素 (点, 信号码)"""
     by_root: Dict[str, list] = {}
     for p in pts:
-        m = DEV.match(p["kks"])
+        m = dev_re.match(p["kks"])
         if not m or is_soft(p):
             continue
-        by_root.setdefault(m.group(1), []).append(p)
+        sig = m.group(2) if m.lastindex and m.lastindex >= 2 else ""
+        by_root.setdefault(m.group(1), []).append((p, sig))
     return by_root
 
 
-def pair_analog(pts: List[dict], dpu: str) -> List[dict]:
+def _pick_fb(cmd_sig: str, fbs: list, signal_pairs: dict) -> dict:
+    """选反馈点: 配了信号对 (如 XB11->XB12) 且找得到就用它, 否则取组内第一个 (原行为)"""
+    want = signal_pairs.get(cmd_sig)
+    if want:
+        for p, sig in fbs:
+            if sig == want:
+                return p
+    return fbs[0][0]
+
+
+def pair_analog(pts: List[dict], dpu: str, kks: Optional[dict] = None) -> List[dict]:
     """同一 KKS 设备码下 AQ 指令 ↔ AI 反馈配对"""
+    dev_re, signal_pairs = _kks_rules(kks)
     pairs = []
-    for root, grp in _group_by_device_root(pts).items():
-        aq = [p for p in grp if p["code"] == "AQ"]
-        ai = [p for p in grp if p["code"] == "AI"]
+    for root, grp in _group_by_device_root(pts, dev_re).items():
+        aq = [(p, s) for p, s in grp if p["code"] == "AQ"]
+        ai = [(p, s) for p, s in grp if p["code"] == "AI"]
         if aq and ai:
-            for c in aq:
+            for c, c_sig in aq:
                 pairs.append({
                     "dpu": dpu, "device": root,
-                    "cmd": c["name"], "fb": ai[0]["name"],
+                    "cmd": c["name"], "fb": _pick_fb(c_sig, ai, signal_pairs)["name"],
                     "template": "analog",
                     "transform": {"type": "inertia", "T": 2.0},
                     "online_writable": True,
@@ -78,22 +98,23 @@ def pair_analog(pts: List[dict], dpu: str) -> List[dict]:
     return pairs
 
 
-def pair_digital(pts: List[dict], dpu: str) -> List[dict]:
+def pair_digital(pts: List[dict], dpu: str, kks: Optional[dict] = None) -> List[dict]:
     """
     同一 KKS 设备码下 DQ 指令 ↔ DI 反馈配对 (供脚本生成器 prep.gen 使用)
 
     DI 通道可直接写 PV (CLAUDE.md 第 8.3 节, 2026-06-02 实测推翻早期"DI 不可写"结论);
     个别点的 Boolean/Float 写类型问题由 OPCClient 双向 fallback 兜底.
     """
+    dev_re, signal_pairs = _kks_rules(kks)
     pairs = []
-    for root, grp in _group_by_device_root(pts).items():
-        dq = [p for p in grp if p["code"] == "DQ"]
-        di = [p for p in grp if p["code"] == "DI"]
+    for root, grp in _group_by_device_root(pts, dev_re).items():
+        dq = [(p, s) for p, s in grp if p["code"] == "DQ"]
+        di = [(p, s) for p, s in grp if p["code"] == "DI"]
         if dq and di:
-            for c in dq:
+            for c, c_sig in dq:
                 pairs.append({
                     "dpu": dpu, "device": root,
-                    "cmd": c["name"], "fb": di[0]["name"],
+                    "cmd": c["name"], "fb": _pick_fb(c_sig, di, signal_pairs)["name"],
                     "template": "digital",
                     "transform": {"type": "direct"},
                     "online_writable": True,  # DI 直接写 PV
