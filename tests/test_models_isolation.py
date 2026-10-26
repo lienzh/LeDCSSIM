@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""红线: src/models 不得依赖 viewer / Flask / asyncua.
+"""红线: src/models 不得依赖 viewer / runtime / dsl / prep / OPC / Flask / asyncua.
 
 模型库必须可被离线脚本纯 import (将来控制优化/参数整定不经 OPC 直接调模型),
 反向依赖一旦混进来, 这条路就断了. 架构再变也保留本测试.
@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 FORBIDDEN = re.compile(
-    r"^\s*(from|import)\s+(src\.viewer|src\.opc_client|src\.adapter|flask|asyncua)",
+    r"^\s*(from|import)\s+(src\.viewer|src\.runtime|src\.dsl|src\.prep|src\.opc_client|flask|asyncua)",
     re.M,
 )
 

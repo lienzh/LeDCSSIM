@@ -1,0 +1,147 @@
+* { box-sizing: border-box; }
+body { font-family: "Consolas", "Microsoft YaHei", monospace; font-size: 12px;
+       margin: 0; padding: 0; background: #fff; color: #222; }
+header { background: #111; color: #eee; padding: 6px 12px; display: flex;
+         justify-content: space-between; align-items: center; }
+header h1 { font-size: 13px; margin: 0; font-weight: normal; }
+header a { color: #8cf; text-decoration: none; margin-left: 10px; }
+header a:hover { text-decoration: underline; }
+.toolbar { background: #f2f2f2; padding: 8px 12px; border-bottom: 1px solid #ccc;
+           display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.toolbar button {
+    font-family: inherit; font-size: 12px; padding: 5px 12px;
+    border: 1px solid #888; background: #fff; cursor: pointer;
+}
+.toolbar button.primary { background: #0a0; color: #fff; border-color: #0a0; font-weight: bold; }
+.toolbar button.primary:hover { background: #080; }
+.toolbar button.stop { background: #c33; color: #fff; border-color: #c33; }
+.toolbar button.stop:hover { background: #a00; }
+.toolbar button:hover { background: #eee; }
+.toolbar .sep { width: 1px; background: #ccc; height: 22px; }
+.toolbar .grp-label { font-size: 10px; color: #888; margin-right: 2px;
+                       text-transform: uppercase; letter-spacing: 0.3px; user-select: none; }
+.toolbar.toolbar-2nd { padding: 6px 12px; background: #f8f8f8; border-top: 0; }
+.toolbar.toolbar-2nd button { font-size: 11px; padding: 4px 10px; }
+.toolbar.toolbar-2nd .grp-label { font-size: 9.5px; }
+/* 下拉折叠菜单 (低频按钮组) */
+.dropdown-wrap { position: relative; display: inline-block; }
+.dropdown-menu { position: absolute; top: calc(100% + 2px); left: 0; z-index: 200;
+                  background: #fff; border: 1px solid #888;
+                  box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+                  min-width: 150px; padding: 4px 0; }
+.dropdown-menu button { display: block; width: 100%; text-align: left;
+                        border: 0; border-radius: 0; background: transparent;
+                        padding: 6px 14px; font-size: 11px; cursor: pointer; }
+.dropdown-menu button:hover { background: #eef6ff; }
+#status { padding: 6px 12px; min-height: 22px; font-size: 11px;
+          background: #f8f8f8; border-bottom: 1px solid #ddd;
+          font-family: monospace; white-space: pre-wrap; }
+#cursorpos { float: right; color: #888; font-family: monospace; font-size: 11px;
+             padding: 2px 8px; background: #f0f0f0; border-radius: 2px;
+             cursor: pointer; }
+#cursorpos:hover { background: #ddd; color: #000; }
+#status .ok { color: #060; }
+#status .err { color: #900; }
+#status .run { color: #06a; font-weight: bold; }
+.hint { background: #fffce0; color: #555; padding: 6px 12px;
+        border-bottom: 1px solid #eec; font-size: 11px; }
+.hint code { background: #fff; padding: 0 4px; border: 1px solid #ddd; }
+.main { display: grid; grid-template-columns: 2fr 1fr; gap: 1px; background: #ddd;
+        height: calc(100vh - 230px); }
+.main > section { background: #fff; overflow: auto; }
+.ed-wrap { display: flex; height: 100%; background: #fff; }
+.line-nums { background: #f5f5f5; color: #999; font-family: "Consolas", monospace;
+             font-size: 12px; line-height: 1.5; padding: 10px 6px 10px 8px;
+             text-align: right; user-select: none; border-right: 1px solid #ddd;
+             white-space: pre; overflow: hidden; min-width: 36px; flex-shrink: 0; }
+/* editor 容器 — textarea 在上(透明文字 + 真光标), highlight 层在下 */
+.ed-stack { position: relative; flex: 1; height: 100%; overflow: hidden; }
+.hl-layer, .hl-measure, #editor {
+  position: absolute; inset: 0; margin: 0; padding: 10px 12px;
+  font-family: "Consolas", monospace; font-size: 12px;
+  line-height: 1.5; tab-size: 2;
+  border: 0; outline: none; resize: none;
+  white-space: pre; word-wrap: normal; overflow-wrap: normal;
+  overflow: auto;
+}
+.hl-measure { pointer-events: none; color: transparent; background: transparent; z-index: 0; }
+.hl-layer { pointer-events: none; color: #222; background: transparent; z-index: 1; }
+/* token 区域 (hl-tag/hl-var, 都带 data-token) 启用 pointer-events, 让悬停 elementFromPoint 拿得到 */
+.hl-layer [data-token] { pointer-events: auto; cursor: help; }
+#editor { background: transparent; color: transparent; caret-color: #000; z-index: 2; }
+/* 染色 */
+.hl-comment { color: #888; font-style: italic; }
+.hl-err     { background: #fee; color: #900; }
+.hl-fn      { color: #06a; font-weight: bold; }
+.hl-num     { color: #c60; }
+.hl-tag     { color: #048; }
+.hl-var     { color: #90c; font-weight: bold; }   /* 中间变量 $xxx */
+.hl-desc    { color: #888; }
+.hl-op      { color: #000; font-weight: bold; }
+.hl-mathop  { color: #c06; font-weight: bold; }   /* + - * / ^ */
+.hl-bad     { background: #fcc;                            /* 浅红底, 一眼可见 */
+              text-decoration: underline wavy #c00;        /* 红色波浪下划线 */
+              text-decoration-skip-ink: none; }
+.hl-warn    { background: #ffd;                            /* 浅黄底, 警告整行(给 errBadge 用) */
+              text-decoration: underline wavy #c90;        /* 橙色波浪下划线 */
+              text-decoration-skip-ink: none; }
+/* 字符级警告: 单个全角字符画红+橙底, 鼠标悬停看是哪个 */
+.hl-warn-char { background: #fb3; color: #900; font-weight: bold;
+                border: 1px solid #c60; border-radius: 2px;
+                padding: 0 1px; margin: 0 -1px;
+                cursor: help; }
+.values-panel { padding: 8px 12px; }
+.values-panel h3 { margin: 0 0 6px; font-size: 12px; border-bottom: 1px solid #000;
+                   padding-bottom: 3px; }
+.values-panel table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.values-panel td { padding: 1px 4px; border-bottom: 1px dotted #eee; }
+.values-panel .val { text-align: right; color: #06a; font-weight: bold; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+       background: #ccc; vertical-align: middle; margin-right: 4px; }
+.dot.run { background: #0a0; animation: blink 1s infinite; }
+.dot.err { background: #c33; }
+@keyframes blink { 50% { opacity: 0.3; } }
+
+/* 自动补全弹层 */
+#acpopup { position: absolute; z-index: 1000; background: #fff;
+           border: 1px solid #555; box-shadow: 0 4px 14px rgba(0,0,0,.18);
+           font-family: "Consolas", monospace; font-size: 11px;
+           min-width: 560px; max-height: 320px; overflow-y: auto;
+           display: none; }
+#acpopup .ac-hdr { background: #111; color: #ddd; padding: 3px 8px;
+                   font-size: 10px; position: sticky; top: 0; }
+#acpopup .ac-item { padding: 3px 8px; cursor: pointer;
+                    border-bottom: 1px solid #f0f0f0;
+                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#acpopup .ac-item.sel { background: #cde6ff; }
+#acpopup .ac-item:hover { background: #eef6ff; }
+.ac-label { color: #048; font-weight: bold; }
+.ac-code  { color: #888; margin-left: 6px; font-size: 10px;
+            display: inline-block; min-width: 22px; }
+.ac-desc  { color: #222; margin-left: 8px; }
+.ac-kks   { color: #aaa; margin-left: 8px; font-size: 10px; }
+mark      { background: #ff8; padding: 0; }
+.ac-pgbtn { background: #333; color: #fff; border: 1px solid #555;
+            padding: 0 6px; font-size: 11px; cursor: pointer; margin-left: 2px; }
+.ac-pgbtn:hover:not(:disabled) { background: #555; }
+.ac-pgbtn:disabled { color: #666; cursor: not-allowed; }
+
+/* 帮助文档样式 */
+#helpbody h2 { font-size: 14px; margin: 18px 0 8px; padding-bottom: 4px;
+               border-bottom: 2px solid #111; color: #111; }
+#helpbody h3 { font-size: 13px; margin: 12px 0 6px; color: #333; }
+#helpbody code, #helpbody pre { font-family: "Consolas", monospace; font-size: 12px;
+                                background: #f5f5f5; padding: 1px 5px; border-radius: 2px; }
+#helpbody pre { padding: 8px 12px; overflow-x: auto;
+                border-left: 3px solid #888; margin: 6px 0; line-height: 1.4; }
+#helpbody table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 11px; }
+#helpbody th, #helpbody td { border: 1px solid #ddd; padding: 4px 8px; text-align: left;
+                              vertical-align: top; }
+#helpbody th { background: #f0f0f0; font-weight: bold; }
+#helpbody td.fn { font-family: "Consolas", monospace; color: #048; white-space: nowrap; }
+#helpbody td.ex { font-family: "Consolas", monospace; font-size: 10px; color: #555; }
+#helpbody ul { margin: 4px 0 8px 18px; padding: 0; }
+#helpbody li { margin: 2px 0; }
+#helpbody .kbd { display: inline-block; padding: 1px 6px;
+                 background: #eee; border: 1px solid #aaa; border-radius: 3px;
+                 font-family: monospace; font-size: 11px; margin: 0 2px; }

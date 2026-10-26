@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from pathlib import Path
 import csv
 
-from src.viewer import io_table_manager as mgr
+from src.prep import io_table_manager as mgr
 
 
 HEADER = (

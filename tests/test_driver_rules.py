@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """DriverRules — 读 drivers/*.yaml + 设备匹配测试"""
 import src.project as prj
-from src.viewer.gen.rules import load_rules
+from src.prep.gen.rules import load_rules
 
 
 def test_load_yq3_rules():

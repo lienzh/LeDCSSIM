@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.sim_engine.io_pairing_gen import load_points, is_soft, pair_analog, generate
+from src.prep.io_pairing import load_points, is_soft, pair_analog, generate
 
 # 一个最小点表：表头 + 1 个调节门(AQ指令+AI反馈) + 1 个软点(备用) + 1 个设定值
 _CSV = """#VERSION,1,2026/5/28,4

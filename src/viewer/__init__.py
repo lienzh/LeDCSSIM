@@ -1,10 +1,6 @@
 # -*- coding: utf-8 -*-
-"""
-本地只读 Web 仪表板 — 查看模型组态 + 最新仿真数据
+"""viewer — 本地 Web 界面 (Flask, 端口 5002; 不用 5000, 见 CLAUDE.md)
 
-设计原则:
-- 只读,不修改任何配置(改组态用 VS Code / Cursor 编辑 YAML)
-- 端口 5002,避开旧画布 5001 / 通用 5000
-- 单页 + 自动每 2 秒刷新数据区
-- 简洁黑白紧凑 UI(无框架,纯 HTML + 内联 CSS)
+/script 页面: DSL 脚本编辑 + OPC 实时桥接 (运行 / 上载 / 预演 / 镜像 / 工程切换 / 点表增减).
+本包只做 HTTP 与页面; 业务逻辑在 src.dsl / src.runtime / src.prep.
 """

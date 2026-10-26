@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>赋值脚本 - DCS 仿真</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='script.css') }}?v={{ asset_ver }}">
+</head>
+<body>
+<header>
+  <h1>🔌 赋值脚本 — OPC 实时桥接</h1>
+  <span></span>
+</header>
+<div class="hint">
+  <b>快速</b>:<code>@关键词</code> 补全 · <code>Ctrl+G</code> 跳行 · <code>Ctrl+/</code> 注释 · <code>F1</code> 完整帮助
+  · 函数:<code>{{ dsl_funcs|map(attribute='name')|join(' ') }}</code>
+</div>
+<!-- ────── 第 1 行: 工作流 (编辑 → 状态准备 → 运行) ────── -->
+<div class="toolbar">
+  <span class="grp-label">编辑</span>
+  <button onclick="saveScript()" title="编辑器内容保存到当前工程的 script.txt (自动备份). 想"放弃当前改动回到磁盘版"用 F5 刷新或点【↻ 重启 viewer】">💾 保存</button>
+  <span class="sep"></span>
+
+  <span class="grp-label">运行准备</span>
+  <button onclick="openSnapshot()"
+          style="background:#06a;color:#fff;border:1px solid #06a"
+          title="下载: 把磁盘保存的算法状态 (RS/LAG/$var) 送回本项目内存, 跑起来后写入工程. 用在本项目重启 / NTVDPU 重启后. 模态框含保存/删除/清空等管理.">📤 下载</button>
+  <button onclick="syncLagFromDcs()"
+          style="background:#a06;color:#fff;border:1px solid #a06"
+          title="上载: 读取工程当前值, 把所有 LAG/RS 初值锚到工程现状. 用在工程状态变了 (VM 镜像还原 / CCMStudio 重下) 之后. 必须 OPC 循环已停.">📥 上载</button>
+  <button onclick="dryrunPreview()"
+          style="background:#0a8;color:#fff;border:1px solid #0a8"
+          title="预演: 读 DCS 现状 → 用脚本算一周期 → 显示 (算出 vs DCS 现状 vs 差值 vs 风险). 建议先 📥 上载 → 🔍 预演 → ▶ 运行.">🔍 预演</button>
+  <span class="sep"></span>
+
+  <span class="grp-label">执行</span>
+  <button class="primary" onclick="runIt()" title="保存编辑器内容 + 启动 OPC 循环 (热重启)">▶ 运行</button>
+  <button class="stop" onclick="stopIt()" title="停 OPC 循环, 内存状态保留">■ 停止</button>
+</div>
+
+<!-- ────── 第 2 行: 工程 + 查看 + 工程辅助 + 端点 ────── -->
+<div class="toolbar toolbar-2nd">
+  <span class="grp-label">工程</span>
+  <select id="projSel" onchange="switchProject()" title="切换工程 (运行中禁止; 切换后整页重载)"></select>
+  <span class="sep"></span>
+  <span class="grp-label">查看</span>
+  <button onclick="openDebug()" title="运行状态 / 失败统计 / 日志 (沟通时复制)">🩺 诊断</button>
+  <button onclick="openEvents()" title="事件时间线: 启停 / 重连 / 镜像 / 清状态 / 端点切换">📜 事件</button>
+  <button onclick="openModelParams()" title="查看/修改协调模型关键参数 (需停止运行后保存)">🧪 模型参数</button>
+  <button onclick="openBackups()" title="脚本时间戳备份历史 (每次保存自动留底)">📚 备份</button>
+  <button onclick="openHelp()" title="DSL 语法 / 函数 / 快捷键 (F1)">❓ 帮助</button>
+  <button onclick="restartViewer()"
+          title="改了 Python 代码后, 不用回终端 — 重启 viewer 进程, 浏览器自动重连. OPC 必须先停"
+          style="border-color:#a90">↻ 重启 viewer</button>
+  <span class="sep"></span>
+
+  <span class="grp-label">工程辅助</span>
+  <div class="dropdown-wrap">
+    <button onclick="toggleDropdown('engDrop', event)" title="工程初始化辅助 (建脚本时用, 日常用不上)">
+      🔧 初始化 ▾
+    </button>
+    <div id="engDrop" class="dropdown-menu" style="display:none">
+      <button onclick="genSample(); closeDropdown('engDrop')"
+              title="按白名单自动生成样本脚本 (电机/阀门段)">📝 生成样本</button>
+      <button onclick="reloadSymbols(); closeDropdown('engDrop')"
+              title="点表 CSV 改了后重新加载 (无需重启)">🔄 刷新点表</button>
+      <button onclick="syncFromOPC(); closeDropdown('engDrop')"
+              title="从 NTVDPU 浏览实际点表 (兜底, CSV 没同步时用)">🔌 OPC 浏览</button>
+      <button onclick="openIoManager(); closeDropdown('engDrop')"
+              title="从原始备份表搜索并增删 filtered/simple OPC 通讯点, 可用 OPC 浏览校验是否已生效">🧩 OPC 点表增减</button>
+    </div>
+  </div>
+  <span class="sep"></span>
+
+  <span class="grp-label">OPC 端点</span>
+  <button id="btnEpLocal" onclick="setEndpoint('local')"
+          title="连本机的 NTVDPU (opc.tcp://127.0.0.1:9440)">本地</button>
+  <button id="btnEpVm" onclick="setEndpoint('vm')"
+          title="连虚拟机里的 NTVDPU (默认 192.168.31.39:9440, 改地址用[✎])">VM</button>
+  <button onclick="editVmIp()" title="改 VM 的 IP/端口" style="padding:4px 8px">✎</button>
+  <span id="epProbe" title="OPC 端点可达性 (TCP 探活, 5s 自动刷新)"
+        style="font-size:11px;font-family:monospace;cursor:pointer;user-select:none"
+        onclick="probeNow()">⏳</span>
+  <span id="epUrl" style="font-size:10px;color:#888;font-family:monospace"></span>
+</div>
+<div id="status"><span id="cursorpos" onclick="gotoLine()" title="点击跳到指定行 (Ctrl+G)">行 1 列 1 · 共 0 行</span><span id="errBadge" onclick="gotoFirstErr()" title="点击跳到第一处错误行" style="display:none;background:#c33;color:#fff;padding:1px 8px;margin-right:6px;border-radius:3px;cursor:pointer;font-weight:bold"></span>就绪</div>
+<div id="errBox" style="display:none;background:#fee;border-bottom:1px solid #fcc;
+     padding:6px 12px;font-family:monospace;font-size:11px;color:#900;
+     user-select:text;white-space:pre-wrap;word-break:break-all">
+  <button onclick="copyErr()" title="复制错误到剪贴板"
+          style="float:right;font-size:10px;padding:2px 6px;cursor:pointer">📋 复制</button>
+  <button onclick="closeErr()" title="关掉"
+          style="float:right;font-size:10px;padding:2px 6px;margin-right:4px;cursor:pointer">×</button>
+  <span id="errMsg"></span>
+</div>
+<div class="main">
+  <section style="padding:0">
+    <div class="ed-wrap">
+      <div class="line-nums" id="lineNums">1</div>
+      <div class="ed-stack">
+        <pre id="hlMeasure" class="hl-measure"></pre>
+        <pre id="hl" class="hl-layer"></pre>
+        <textarea id="editor" spellcheck="false" wrap="off"
+                  placeholder="# 一行一对赋值,例如:&#10;# DPU3013.AI010502 = DPU3013.AQ010101&#10;# DPU3013.AI010503 = 50.0"></textarea>
+      </div>
+    </div>
+  </section>
+  <section class="values-panel">
+    <h3>实时值(每 1 秒刷新)
+      <span id="valsCount" style="font-weight:normal;font-size:10px;color:#888;float:right;"></span>
+    </h3>
+    <div style="display:flex;gap:6px;margin-bottom:6px;font-size:11px;align-items:center;">
+      <label>DPU
+        <select id="fltDpu" onchange="renderValsForced()" style="font-size:11px;padding:1px 3px;">
+          <option value="">全部</option>
+        </select>
+      </label>
+      <label>类型
+        <select id="fltCode" onchange="renderValsForced()" style="font-size:11px;padding:1px 3px;">
+          <option value="">全部</option>
+          <optgroup label="硬件 IO">
+            <option value="AI">AI</option><option value="AQ">AQ</option>
+            <option value="DI">DI</option><option value="DQ">DQ</option>
+            <option value="TC">TC</option><option value="RT">RT</option>
+          </optgroup>
+          <optgroup label="自定义">
+            <option value="_ANALOG">自定义模拟量</option>
+            <option value="_SWITCH" disabled>自定义开关量 (预留)</option>
+          </optgroup>
+        </select>
+      </label>
+      <label>角色
+        <select id="fltRole" onchange="renderValsForced()" style="font-size:11px;padding:1px 3px;">
+          <option value="">全部</option>
+          <option value="对比">同时有写+读</option>
+          <option value="写">仅写入(LHS)</option>
+          <option value="读">仅读取(RHS 源)</option>
+          <option value="diff">写读不一致 ⚠</option>
+        </select>
+      </label>
+      <input id="fltKw" placeholder="描述关键字..." oninput="renderValsForced()"
+             style="flex:1;font-size:11px;padding:1px 4px;">
+    </div>
+    <div id="vals" style="overflow:auto;"><div style="color:#999">未运行</div></div>
+  </section>
+</div>
+
+<div id="acpopup"></div>
+
+<!-- 帮助模态框 -->
+<div id="helpmodal" style="display:none; position:fixed; inset:0; z-index:2100;
+     background:rgba(0,0,0,.5);" onclick="if(event.target===this) closeHelp()">
+  <div style="background:#fff; max-width:920px; margin:30px auto; padding:0;
+       box-shadow:0 8px 32px rgba(0,0,0,.3); max-height:90vh; display:flex; flex-direction:column;">
+    <div style="background:#111; color:#eee; padding:8px 14px; display:flex;
+         justify-content:space-between; align-items:center;">
+      <b>❓ 赋值脚本帮助 — DSL / 函数库 / 快捷键</b>
+      <span style="cursor:pointer;font-size:18px;" onclick="closeHelp()">×</span>
+    </div>
+    <div id="helpbody" style="overflow-y:auto; padding:14px 22px; font-size:12px;
+         line-height:1.65; color:#222;"></div>
+  </div>
+</div>
+
+<!-- 诊断模态框 -->
+<div id="dbgmodal" style="display:none; position:fixed; inset:0; z-index:2200;
+     background:rgba(0,0,0,.5);" onclick="if(event.target===this) closeDebug()">
+  <div style="background:#fff; max-width:980px; margin:30px auto; padding:0;
+       box-shadow:0 8px 32px rgba(0,0,0,.3); max-height:90vh; display:flex; flex-direction:column;">
+    <div style="background:#111; color:#eee; padding:8px 14px; display:flex;
+         justify-content:space-between; align-items:center;">
+      <b>🩺 诊断信息 — 运行状态 / 失败统计 / 日志</b>
+      <span>
+        <button onclick="copyDebug()" style="font-size:11px;padding:3px 10px;
+                background:#0a0;color:#fff;border:0;cursor:pointer;">📋 复制全部</button>
+        <span style="cursor:pointer;font-size:18px;margin-left:10px" onclick="closeDebug()">×</span>
+      </span>
+    </div>
+    <div id="dbgbody" style="overflow-y:auto; padding:14px 22px; font-size:11px;
+         line-height:1.55; color:#222; font-family:'Consolas',monospace;"></div>
+  </div>
+</div>
+
+<!-- 预演风险评估模态框 -->
+<div id="dryrunmodal" style="display:none; position:fixed; inset:0; z-index:2400;
+     background:rgba(0,0,0,.4);" onclick="if(event.target===this) closeDryrun()">
+  <div style="background:#fff; max-width:1100px; margin:30px auto; padding:0;
+       box-shadow:0 8px 32px rgba(0,0,0,.3); max-height:90vh; display:flex; flex-direction:column;">
+    <div style="background:#111; color:#eee; padding:8px 14px; display:flex;
+         justify-content:space-between; align-items:center;">
+      <b>🔍 干运行预演 — 算出来要写的 vs DCS 现状 vs 风险评估</b>
+      <span>
+        <button onclick="dryrunPreview()" style="font-size:11px;padding:3px 10px;background:#06a;color:#fff;border:0;cursor:pointer;">⟳ 重新预演</button>
+        <span style="cursor:pointer;font-size:18px;margin-left:10px" onclick="closeDryrun()">×</span>
+      </span>
+    </div>
+    <div id="dryrunsummary" style="padding:6px 14px; background:#f5f5f5; font-size:11px; border-bottom:1px solid #ddd;"></div>
+    <div style="padding:4px 14px; background:#fafafa; font-size:11px; border-bottom:1px solid #eee;">
+      筛选:
+      <label><input type="checkbox" id="drFltRisk" checked onchange="renderDryrun()"> 🔴 风险</label>
+      <label><input type="checkbox" id="drFltWarn" checked onchange="renderDryrun()"> 🟠 警告</label>
+      <label><input type="checkbox" id="drFltInfo" checked onchange="renderDryrun()"> 🟡 一般</label>
+      <label><input type="checkbox" id="drFltOk" onchange="renderDryrun()"> 🟢 一致</label>
+      <label><input type="checkbox" id="drFltNoAct" onchange="renderDryrun()"> ⚪ 无读值</label>
+      <input id="drFltKw" type="text" placeholder="关键字..."
+             oninput="renderDryrun()" style="font-size:11px;padding:1px 5px;margin-left:8px;width:140px">
+    </div>
+    <div id="dryrunbody" style="overflow-y:auto; padding:0; font-size:11px;
+         line-height:1.45; color:#222; font-family:'Consolas',monospace;"></div>
+  </div>
+</div>
+
+<!-- 模型参数模态框 -->
+<div id="modelmodal" style="display:none; position:fixed; inset:0; z-index:2260;
+     background:rgba(0,0,0,.4);" onclick="if(event.target===this) closeModelParams()">
+  <div style="background:#fff; max-width:980px; margin:35px auto; padding:0;
+       box-shadow:0 8px 32px rgba(0,0,0,.3); max-height:88vh; display:flex; flex-direction:column;">
+    <div style="background:#111; color:#eee; padding:8px 14px; display:flex;
+         justify-content:space-between; align-items:center;">
+      <b>🧪 模型参数 — 工程级调试覆盖</b>
+      <span>
+        <button onclick="refreshModelParams()" style="font-size:11px;padding:3px 10px;background:#06a;color:#fff;border:0;cursor:pointer;">⟳ 刷新</button>
+        <span style="cursor:pointer;font-size:18px;margin-left:10px" onclick="closeModelParams()">×</span>
+      </span>
+    </div>
+    <div style="padding:8px 14px; background:#fffce0; color:#666; font-size:11px; border-bottom:1px solid #eec">
+      覆盖文件保存在当前工程 <code>model_overrides.yaml</code>。保存前请先停止运行; 保存后会清 CCS 模型实例, 后续预演/运行按新参数重建。
+    </div>
+    <div style="padding:8px 14px; border-bottom:1px solid #eee; display:flex; align-items:center; gap:10px; font-size:11px;">
+      <label>模型
+        <select id="modelParamSelect" onchange="renderModelParams()" style="font-size:11px;padding:2px 6px"></select>
+      </label>
+      <span id="modelParamPath" style="color:#888;font-family:Consolas,monospace"></span>
+      <span style="flex:1"></span>
+      <button onclick="saveModelParams()" style="background:#0a0;color:#fff;border:0;padding:5px 14px;cursor:pointer;font-size:12px">💾 保存覆盖</button>
+      <button onclick="resetModelParams()" style="background:#999;color:#fff;border:0;padding:5px 14px;cursor:pointer;font-size:12px">↩ 恢复默认</button>
+    </div>
+    <div id="modelParamBody" style="overflow-y:auto; padding:0; font-size:11px;
+         line-height:1.45; color:#222; font-family:'Consolas',monospace;"></div>
+  </div>
+</div>
+
+<!-- OPC 点表增减模态框 -->
+<div id="iomodal" style="display:none; position:fixed; inset:0; z-index:2270;
+     background:rgba(0,0,0,.4);" onclick="if(event.target===this) closeIoManager()">
+  <div style="background:#fff; max-width:1120px; margin:28px auto; padding:0;
+       box-shadow:0 8px 32px rgba(0,0,0,.3); max-height:90vh; display:flex; flex-direction:column;">
+    <div style="background:#111; color:#eee; padding:8px 14px; display:flex;
+         justify-content:space-between; align-items:center;">
+      <b>🧩 OPC 通讯点增减 — 原始备份搜索 / filtered+simple 写入 / OPC 生效校验</b>
+      <span>
+        <button onclick="probeIoChecked()" style="font-size:11px;padding:3px 10px;background:#06a;color:#fff;border:0;cursor:pointer;">🔎 OPC 校验选中</button>
+        <span style="cursor:pointer;font-size:18px;margin-left:10px" onclick="closeIoManager()">×</span>
+      </span>
+    </div>
+    <div style="padding:8px 14px; background:#fffce0; color:#666; font-size:11px; border-bottom:1px solid #eec">
+      原始备份表只用于搜索, 不修改。添加/删除会同步当前工程 <code>io/filtered</code> / <code>io/simple</code>,
+      并写回 NT6000 <code>project/temp/target</code> 三份 <code>tag.csv</code>。
+      OPC 浏览能看到的点标为“已生效”; 看不到时请重载并下装对应 DPU。
+    </div>
+    <div style="padding:8px 14px; display:flex; gap:8px; align-items:center; border-bottom:1px solid #eee; font-size:11px;">
+      <label>来源
+        <select id="ioMode" onchange="searchIoPoints()" style="font-size:11px;padding:2px 6px">
+          <option value="raw">原始备份搜索</option>
+          <option value="selected">已选 simple</option>
+        </select>
+      </label>
+      <input id="ioDpu" placeholder="DPU3001" oninput="debouncedIoSearch()"
+             style="font-size:11px;padding:3px 6px;width:95px">
+      <input id="ioKw" placeholder="点名 / 描述 / KKS..." oninput="debouncedIoSearch()"
+             style="font-size:11px;padding:3px 6px;flex:1">
+      <button onclick="searchIoPoints()" style="font-size:11px;padding:4px 10px">搜索</button>
+      <button onclick="addIoChecked()" style="background:#0a0;color:#fff;border:0;padding:5px 14px;cursor:pointer;font-size:12px">添加选中</button>
+      <button onclick="removeIoChecked()" style="background:#c33;color:#fff;border:0;padding:5px 14px;cursor:pointer;font-size:12px">删除选中</button>
+    </div>
+    <div id="ioSummary" style="padding:5px 14px;background:#fafafa;border-bottom:1px solid #eee;color:#666;font-size:11px"></div>
+    <div id="ioBody" style="overflow-y:auto; padding:0; font-size:11px;
+         line-height:1.45; color:#222; font-family:'Consolas',monospace;">载入中...</div>
+  </div>
+</div>
+
+<!-- 事件时间线模态框 -->
+<div id="evtmodal" style="display:none; position:fixed; inset:0; z-index:2250;
+     background:rgba(0,0,0,.4);" onclick="if(event.target===this) closeEvents()">
+  <div style="background:#fff; max-width:780px; margin:40px auto; padding:0;
+       box-shadow:0 8px 32px rgba(0,0,0,.3); max-height:85vh; display:flex; flex-direction:column;">
+    <div style="background:#111; color:#eee; padding:8px 14px; display:flex;
+         justify-content:space-between; align-items:center;">
+      <b>📜 事件时间线 — 新→旧 (近 200 条, 仅当前 viewer 会话内存)</b>
+      <span>
+        <button onclick="refreshEvents()" style="font-size:11px;padding:3px 10px;
+                background:#06a;color:#fff;border:0;cursor:pointer;">⟳ 刷新</button>
+        <span style="cursor:pointer;font-size:18px;margin-left:10px" onclick="closeEvents()">×</span>
+      </span>
+    </div>
+    <div id="evtbody" style="overflow-y:auto; padding:6px 0; font-size:11px;
+         line-height:1.5; color:#222; font-family:'Consolas',monospace;"></div>
+  </div>
+</div>
+
+<!-- 状态镜像模态框 -->
+<div id="snapmodal" style="display:none; position:fixed; inset:0; z-index:2300;
+     background:rgba(0,0,0,.4);" onclick="if(event.target===this) closeSnapshot()">
+  <div style="background:#fff; max-width:880px; margin:40px auto; padding:0;
+       box-shadow:0 8px 32px rgba(0,0,0,.3); max-height:85vh; display:flex; flex-direction:column;">
+    <div style="background:#048; color:#fff; padding:8px 14px; display:flex;
+         justify-content:space-between; align-items:center;">
+      <b>📤 下载 — 状态镜像管理 (RS / LAG / 中间变量)</b>
+      <span style="cursor:pointer;font-size:18px;" onclick="closeSnapshot()">×</span>
+    </div>
+    <div style="padding:8px 14px; background:#fffce0; color:#666; font-size:11px; border-bottom:1px solid #eec">
+      用于 NTVDPU 重启等场景:<b>重启前</b>点【💾 保存镜像】留底,<b>重启后</b>点【📤 下载镜像】把锁存状态写回工程。
+      镜像文件:<code>data/state_snapshot.json</code>。
+    </div>
+    <div id="snapinfo" style="padding:12px 14px; overflow-y:auto; flex:1;"></div>
+    <div style="padding:8px 14px; border-top:1px solid #eee; display:flex; gap:8px; flex-wrap:wrap">
+      <button onclick="saveSnapshot()" style="background:#048;color:#fff;border:0;padding:6px 14px;cursor:pointer;font-size:12px">💾 保存镜像</button>
+      <button id="snapRestoreBtn" onclick="restoreSnapshot()" style="background:#06a;color:#fff;border:0;padding:6px 14px;cursor:pointer;font-size:12px"
+              title="下载: 把磁盘镜像加载进本项目内存, 跑起来后所有 LHS 强制重写一遍, 等于把保存的状态送回工程">📤 下载镜像</button>
+      <button id="snapDeleteBtn" onclick="deleteSnapshot()" style="background:#999;color:#fff;border:0;padding:6px 14px;cursor:pointer;font-size:12px">🗑 删除镜像</button>
+      <span style="flex:1"></span>
+      <button onclick="reinitState()" style="background:#06a;color:#fff;border:0;padding:6px 14px;cursor:pointer;font-size:12px;margin-right:6px"
+              title="改了脚本系数后用: 清 LAG/$var, 让滞后块按【跟踪脚本输入】重新初始化 (RS 锁存保留)">⏮ 重置初值</button>
+      <button onclick="resetState()" style="background:#c60;color:#fff;border:0;padding:6px 14px;cursor:pointer;font-size:12px"
+              title="核弹级: 清 RS/LAG/$var + 删镜像 — 从头开始仿真">🔥 清空状态</button>
+    </div>
+  </div>
+</div>
+
+<!-- 备份历史模态框 -->
+<div id="bkmodal" style="display:none; position:fixed; inset:0; z-index:2000;
+     background:rgba(0,0,0,.4);" onclick="if(event.target===this) closeBackups()">
+  <div style="background:#fff; max-width:780px; margin:50px auto; padding:0;
+       box-shadow:0 8px 32px rgba(0,0,0,.3); max-height:80vh; display:flex; flex-direction:column;">
+    <div style="background:#111; color:#eee; padding:8px 14px; display:flex;
+         justify-content:space-between; align-items:center;">
+      <b>📚 备份历史</b>
+      <span style="cursor:pointer;font-size:18px;" onclick="closeBackups()">×</span>
+    </div>
+    <div style="padding:6px 14px; background:#fffce0; color:#666; font-size:11px; border-bottom:1px solid #eec;">
+      每次<b>保存</b>自动留时间戳备份。点【加载】把备份内容灌进编辑器(不会自动覆盖当前脚本,需手动再保存)。
+    </div>
+    <div id="bklist" style="overflow-y:auto; padding:0; font-size:11px;">载入中...</div>
+  </div>
+</div>
+
+<script>const DSL_FUNCS = {{ dsl_funcs|tojson }};</script>
+<script src="{{ url_for('static', filename='script.js') }}?v={{ asset_ver }}"></script>
+</body>
+</html>

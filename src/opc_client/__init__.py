@@ -1,2 +1,3 @@
 from .client import OPCClient
-from .mapping import SignalMapping
+
+__all__ = ["OPCClient"]

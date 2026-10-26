@@ -5,6 +5,8 @@
 > 当前交接基线: `main` 已合并 `BP` 分支
 > 关键合入提交: `89023be 支持 YQ3 高旁并网模型`, merge commit `67ea19a 合并 BP 分支`
 
+> **2026-10-26 架构重构**:`src/viewer/runtime.py` 已拆为 `src/dsl/`(解析/函数表/求值/诊断)与 `src/runtime/`(运行态/循环/上载预演/镜像/端点);`viewer/gen`、`viewer/io_table_manager`、`sim_engine/io_pairing_gen` 迁入 `src/prep/`;YAML GraphRunner 第二套引擎删除;页面拆到 `templates/` + `static/`。下文第 4、6、9、10 节已按新路径更新,架构以 `docs/ARCHITECTURE.md` 为准。
+
 ## 1. 项目现状
 
 LeDCSSIM 是面向科远 NT6000 / NTVDPU 的 DCS 协调控制逻辑仿真验证项目。当前技术路线已经明确为:
@@ -96,26 +98,17 @@ py -3.12 -m pytest tests/ -q
 
 ```text
 src/
-  viewer/
-    app.py              Flask API、/script 页面、前端帮助和交互
-    runtime.py          DSL 解析/求值、OPC 循环、上载/预演、状态镜像
-    io_table_manager.py 项目 CSV 与 NT6000 tag.csv 增删同步
-    gen/                点表到 DSL 草稿的生成器
-  models/
-    basic.py            CON / DirectThrough / FirstOrder
-    ccs_usc_otbt.py     CCS USC-OTBT 与高旁扩展模型
-    dsl_registry.py     DSL 模型工厂注册表
-    steam.py            水蒸汽物性辅助
-  opc_client/
-    client.py           asyncua 封装、NTVDPU DI 写入 fallback
+  dsl/                  解析 / 统一函数表 / 求值 / 工程诊断 (纯计算)
+  runtime/              运行态 / OPC 循环 / 上载预演 / 镜像 / 端点探活 / 离线运行
+  models/               CCS 模型 + dsl_registry 工厂注册表 + 水蒸气物性
+  opc_client/client.py  asyncua 封装、NTVDPU DI 写入 fallback
+  prep/                 KKS 配对 / 点表增删 (同步 NT6000 tag.csv) / 脚本草稿生成 gen/
+  viewer/               app.py 路由 + templates/script.html + static/script.{js,css}
+  cli/                  run (离线/在线) / verify
   project.py            工程上下文唯一真相源
-  engine/               YAML GraphRunner 骨架与 CLI 运行路径
-  sim_engine/
-    io_pairing_gen.py   KKS 配对算法,保留为正式工具
-    recorder.py         数据记录器
 
 projects/
-  yq3/                  YQ3 660MW 工程,当前激活工程通常是它
+  yq3/                  YQ3 660MW 工程
   lh3/                  LH3 1000MW 工程
   _templates/           新工程模板,不参与工程切换
 
@@ -126,9 +119,7 @@ config/
 
 tools/
   create_project.py
-  mark_opc_communication.py
-  generate_yaml_from_pairs.py
-  verify_opc.py
+  create_ccs_preset.py
 ```
 
 `src/project.py` 是工程路径解析唯一真相源。不要在业务代码里硬编码 `projects/yq3`、`projects/lh3` 或某个本机 OPC URL。
@@ -200,27 +191,23 @@ $YQ3(协调模型) = CCS_660_BYPASS($Model_uB/3.6, $Model_DFW/3.6, $Model_ut/100
 
 ## 6. 核心维护边界
 
-### `src/viewer/runtime.py`
+### `src/dsl/` 与 `src/runtime/`(原 `src/viewer/runtime.py`)
 
-高风险核心文件。负责:
+高风险核心。分工:
 
-- OPC 端点配置和 HELLO/ACK 探活。
-- DSL 解析: `parse_script(...)`。
-- 脚本校验: `validate_project_script(...)`。
-- 上载锚定: `reinit_lag_from_dcs(...)`。
-- 预演: `dryrun_preview(...)`。
-- RHS 求值: `_eval_rhs(...)`。
-- 状态镜像保存/恢复。
-- OPC 主循环: `_opc_loop(...)`。
-- 启停: `start(...)` / `stop(...)`。
+- `dsl/parser.py`: `parse_script(...)`,多行表达式、多目标 LHS、描述括号。
+- `dsl/functions.py`: 统一函数表(内置函数);模型工厂在 `models/dsl_registry.py`。
+- `dsl/evaluator.py`: `eval_rhs(...)`,RS/LAG/模型实例状态。
+- `dsl/validate.py`: `validate_project_script(...)`。
+- `runtime/workflow.py`: 上载 `reinit_lag_from_dcs(...)`、预演 `dryrun_preview(...)`。
+- `runtime/snapshot.py`: 状态镜像保存/恢复。
+- `runtime/engine.py`: OPC 主循环、`evaluate_cycle`、启停、在线下装。
+- `runtime/endpoint.py`: OPC 端点配置和 HELLO/ACK 探活。
 
-新增普通 DSL 函数时,改 `FUNC_ARITY` 和 `_eval_rhs(...)`。新增模型工厂时,优先改 `src/models/dsl_registry.py`。
+新增普通 DSL 函数改 `dsl/functions.py`;新增模型工厂改 `src/models/dsl_registry.py`。编辑器高亮/函数清单自动跟随。
 
 ### `src/models/`
 
-当前模型接入点:
-
-- `basic.py`: MVP 基础块。
 - `ccs_usc_otbt.py`: `CcsUscOtbt` 和 `CcsUscOtbtBypass`。
 - `dsl_registry.py`: `MODEL_FACTORIES`。
 
@@ -240,7 +227,7 @@ $YQ3(协调模型) = CCS_660_BYPASS($Model_uB/3.6, $Model_DFW/3.6, $Model_ut/100
 - DI 写入存在 Boolean / Float schema 翻转,双向 fallback 和 `_FORCE_FLOAT_NODES` 可逆缓存不能退化。
 - 上层不要逐点同步读写。
 
-### `src/viewer/io_table_manager.py`
+### `src/prep/io_table_manager.py`
 
 负责项目点表与 NT6000 工程 `tag.csv` 的同步。改这里必须同时考虑:
 
@@ -249,13 +236,12 @@ $YQ3(协调模型) = CCS_660_BYPASS($Model_uB/3.6, $Model_DFW/3.6, $Model_ut/100
 - NT6000 `project` / `temp` / `target` 三份 `tag.csv`。
 - NT6000 签名头保留。
 
-### `src/viewer/gen/`
-
-生成器相关:
+### `src/prep/gen/`
 
 - `rules.py`: 加载 `drivers/{vocab,devices}.yaml`。
 - `generator.py`: 点表 + 配对结果生成脚本段。
 - `gateway.py`: 柜间通讯 CSV 入口。
+- `manual.py`: 生成时保留手工模型接口段。
 
 改生成器后跑 `tests/test_generator_golden.py`。
 
@@ -300,16 +286,15 @@ viewer、CLI、工具都应经 `src/project.py` 和 runtime 端点解析函数�
 
 第一次接手建议按这个顺序看:
 
-1. `AGENTS.md`: 项目硬约束和历史决策。
+1. `CLAUDE.md` + `docs/ARCHITECTURE.md`: 项目硬约束、历史决策和分层架构。
 2. `projects/yq3/script.txt`: 当前主脚本,尤其是高旁/并网段。
-3. `src/viewer/runtime.py`: DSL 解析、求值和 OPC 循环。
-4. `src/models/ccs_usc_otbt.py`: CCS 模型和高旁扩展。
-5. `src/models/dsl_registry.py`: DSL 工厂注册。
+3. `src/dsl/`: DSL 解析、函数表、求值。
+4. `src/runtime/engine.py` + `workflow.py`: OPC 循环、上载/预演。
+5. `src/models/ccs_usc_otbt.py` + `dsl_registry.py`: CCS 模型和工厂注册。
 6. `src/opc_client/client.py`: OPC 客户端和 DI fallback。
 7. `src/project.py`: 工程路径和激活工程。
-8. `src/viewer/io_table_manager.py`: 点表增删同步。
-9. `src/viewer/gen/`: 脚本生成器。
-10. `tests/`: 用测试反推行为承诺。
+8. `src/prep/`: 点表增删同步、脚本生成器。
+9. `tests/`: 用测试反推行为承诺。
 
 针对本次合入内容,重点 review:
 
@@ -322,40 +307,28 @@ viewer、CLI、工具都应经 `src/project.py` 和 runtime 端点解析函数�
 
 重点测试:
 
+- `tests/test_architecture.py`: 分层依赖红线、函数表单一来源、离线运行、CLI、首页跳转。
 - `tests/test_ccs_model.py`: CCS 动态和高旁行为。
-- `tests/test_dsl_registry.py`: DSL 模型工厂注册。
+- `tests/test_dsl_registry.py`: DSL 模型工厂注册与求值。
 - `tests/test_model_overrides.py`: 工程级模型参数覆盖。
 - `tests/test_script_diagnostics.py`: DSL 解析和校验。
 - `tests/test_runtime_ccs_workflow.py`: 上载、预演和 CCS 状态锚定。
 - `tests/test_opc_write_fallback.py`: DI Boolean / Float 双向 fallback。
 - `tests/test_io_table_manager.py`: 点表和 NT6000 `tag.csv` 同步。
 - `tests/test_generator_golden.py`: YQ3 生成脚本金标准。
-- `tests/test_models_isolation.py`: `src/models` 不依赖 viewer / OPC / asyncua。
+- `tests/test_models_isolation.py`: `src/models` 不依赖 viewer / runtime / dsl / OPC / asyncua。
 - `tests/test_project.py`: 工程目录和驱动规则优先级。
 
 常用回归命令:
 
 ```powershell
-py -3.12 -m pytest tests/test_ccs_model.py tests/test_dsl_registry.py tests/test_model_overrides.py tests/test_script_diagnostics.py -q
-py -3.12 -m pytest tests/test_opc_write_fallback.py tests/test_io_table_manager.py tests/test_runtime_ccs_workflow.py -q
 py -3.12 -m pytest tests/ -q
+py -3.12 -m src.cli run --duration 60
 ```
 
 ## 10. 常见修改入口
 
-| 需求 | 首选修改位置 |
-|---|---|
-| 改 OPC 读写行为 | `src/opc_client/client.py` |
-| 改 DSL 解析/求值 | `src/viewer/runtime.py` |
-| 新增普通 DSL 函数 | `src/viewer/runtime.py` |
-| 新增模型工厂 | `src/models/dsl_registry.py` |
-| 新增模型实现 | `src/models/` |
-| 新增容量 preset | `config/ccs_models/` |
-| 改工程路径/激活逻辑 | `src/project.py` |
-| 改点表增删 | `src/viewer/io_table_manager.py` |
-| 改脚本生成规则 | `config/drivers/` 或 `projects/<name>/drivers/` + `src/viewer/gen/` |
-| 新建工程 | `tools/create_project.py` / `src/project_wizard.py` |
-| 改 viewer 页面/API | `src/viewer/app.py` |
+见 `docs/ARCHITECTURE.md` 第 6 节(唯一维护处)。
 
 ## 11. 不要做的事
 

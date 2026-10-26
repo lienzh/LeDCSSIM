@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """柜间段提供器 — csv 驱动 / 兜底注释"""
-from src.viewer.gen.gateway import gateway_lines_from_csv
+from src.prep.gen.gateway import gateway_lines_from_csv
 
 
 def test_gateway_lines_from_csv(tmp_path):

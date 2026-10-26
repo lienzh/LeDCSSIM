@@ -1,200 +1,251 @@
 # -*- coding: utf-8 -*-
-"""
-CLI 入口
+"""CLI — 不开 viewer, 直接跑当前工程的 DSL 脚本
 
-用法:
-    py -3.12 -m src.cli run --duration 30
-    py -3.12 -m src.cli run --online --duration 30
+    py -3.12 -m src.cli run --duration 60             # 离线: 不连 OPC, 输入取常数 (默认 0, 或 --inputs)
+    py -3.12 -m src.cli run --online --duration 60    # 在线: 连 NTVDPU 闭环, 与 viewer【▶ 运行】同一引擎
+    py -3.12 -m src.cli verify                        # 联机验证: 批量读脚本引用的全部 OPC 节点
+
+工程:    当前激活工程 (config/active_project.yaml, 与 viewer 顶栏一致); --script 可换脚本文件.
+OPC URL: --opc-url > 工程 opc_endpoints.yaml (与 viewer 顶栏 [本地]/[VM] 共享).
+注意:    在线运行会写 DCS, 不要和 viewer 的【▶ 运行】同时开 — 两边会抢写同一批点.
 """
 import argparse
 import asyncio
 import logging
 import sys
+import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Optional
 
 import yaml
 
-from src.engine import GraphRunner, AlgebraicLoopError, TagMap, DataRecorder
+SAMPLE_N = 6   # 每个 DPU 最多列出几个读失败节点
 
 
-def _load_sim_settings(path: str) -> dict:
-    """加载 sim_settings.yaml — 只读 dt 和 output_csv.
-
-    OPC URL 不在这里读, 统一从 opc_endpoints.yaml 拿 (跟 viewer 共享端点).
-    """
-    defaults = {"dt": 0.2, "output_csv": "data/run.csv"}
-    p = Path(path)
-    if not p.exists():
-        return defaults
-    with open(p, "r", encoding="utf-8") as f:
-        raw = yaml.safe_load(f) or {}
-
-    out = dict(defaults)
-    if "dt" in raw:
-        out["dt"] = raw["dt"]
-    elif "engine" in raw and "step_size" in raw["engine"]:
-        out["dt"] = raw["engine"]["step_size"]
-    if "output_csv" in raw:
-        out["output_csv"] = raw["output_csv"]
-    elif "recorder" in raw and "output_dir" in raw["recorder"]:
-        out["output_csv"] = str(Path(raw["recorder"]["output_dir"]) / "run.csv")
-    return out
-
-
-def _resolve_opc_url(cli_url: Optional[str], log: logging.Logger) -> str:
-    """OPC URL 解析: --opc-url > opc_endpoints.yaml.
-
-    opc_endpoints.yaml 是唯一真相源 — 跟 viewer 顶栏 [本地]/[VM] 共享, 切换即生效.
-    """
-    if cli_url:
-        log.info(f"OPC URL: {cli_url}  (--opc-url 覆盖)")
-        return cli_url
-    from src.viewer.runtime import get_endpoint_config
-    cfg = get_endpoint_config()
-    mode_label = "VM" if cfg["mode"] == "vm" else "本地"
-    log.info(f"OPC URL: {cfg['url']}  (opc_endpoints.yaml, mode={mode_label})")
-    return cfg["url"]
-
-
-def _cmd_run(args: argparse.Namespace) -> int:
-    # Windows PowerShell 默认 GBK 解码 stdout,中文日志显示乱码;强制 UTF-8
+def _setup_output() -> None:
+    # Windows PowerShell 默认 GBK 解码 stdout, 中文日志乱码; 强制 UTF-8
     try:
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     except Exception:
         pass
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
-    log = logging.getLogger("cli.run")
+    # force: src.runtime 导入时给根 logger 挂了诊断缓冲 handler, 不 force 的话这里不生效
+    logging.basicConfig(level=logging.INFO, force=True,
+                        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
-    settings = _load_sim_settings(args.settings)
-    dt: float = float(settings.get("dt", 0.2))
-    output_csv: str = settings.get("output_csv", "data/run.csv")
-    opc_url: str = _resolve_opc_url(getattr(args, "opc_url", None), log)
 
-    recorder = DataRecorder()
+def _load_pairs(script: Optional[str], log: logging.Logger):
+    """读脚本 → 工程级诊断 (只报告, 与 viewer 一致不拦截) → 解析. 解析失败返回 None."""
+    from src import project as proj
+    from src.dsl import parse_script, validate_project_script
 
-    try:
-        runner = GraphRunner.from_yaml(
-            args.models, args.connections, dt=dt, recorder=recorder
-        )
-    except AlgebraicLoopError as e:
-        log.error(str(e))
-        return 2
-    except Exception as e:
-        log.error(f"加载失败: {e}")
+    pp = proj.paths()
+    path = Path(script) if script else pp.script
+    if not path.exists():
+        log.error(f"脚本不存在: {path}")
+        return None
+    text = path.read_text(encoding="utf-8")
+    diag = validate_project_script(text, pp)
+    for e in diag["errors"]:
+        log.error(f"诊断: {e.get('message')}")
+    for w in diag["warnings"][:20]:
+        log.warning(f"诊断: {w.get('node', '')} {w.get('message')}")
+    if any(e.get("type") == "parse" for e in diag["errors"]):
+        return None
+    pairs = parse_script(text)
+    log.info(f"工程 {pp.name}: {path} → {len(pairs)} 对赋值")
+    return pairs
+
+
+def _row(values: dict) -> dict:
+    """last_values → CSV 一行: 节点用短码, 模型实例展开成 $实例.管脚, 布尔转 0/1"""
+    from src.dsl import ModelHandle, display_node
+
+    row = {}
+    for k, v in values.items():
+        name = k if k.startswith("$") else display_node(k)
+        if isinstance(v, ModelHandle):
+            for pin, pv in v.outputs.items():
+                row[f"{name}.{pin}"] = float(pv)
+        elif isinstance(v, bool):
+            row[name] = 1.0 if v else 0.0
+        elif isinstance(v, (int, float)):
+            row[name] = float(v)
+    return row
+
+
+def _report(s, log: logging.Logger) -> None:
+    """运行结束后的汇总 (循环线程已停, 可安全遍历状态)"""
+    opc_lhs = sum(1 for k in s.last_values if not k.startswith("$"))
+    log.info(f"共 {s.cycle_count} 周期, {len(s.pairs)} 对; 有值 LHS {len(s.last_values)}"
+             f" (OPC {opc_lhs}); 被跳过 {len(s.skip_count)} 对")
+    for lhs, n in sorted(s.skip_count.items(), key=lambda x: -x[1])[:10]:
+        log.warning(f"  跳过 {lhs} ×{n}  原因: {s.skip_cause.get(lhs, '?')}")
+    if s.last_error:
+        log.error(f"最近异常: {s.last_error}")
+
+
+def _load_inputs(path: str) -> dict:
+    """离线输入: yaml {短码或完整节点: 值}"""
+    from src.dsl import short_to_full
+
+    doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path} 顶层必须是 mapping")
+    return {short_to_full(str(k)): v for k, v in doc.items()}
+
+
+def _run_offline(pairs, n: int, args, rec, log: logging.Logger) -> int:
+    from src.runtime.offline import run_offline
+
+    inputs = _load_inputs(args.inputs) if args.inputs else {}
+    log.info(f"离线运行 {n} 周期 (dt={args.dt}s), 给定输入 {len(inputs)} 个, 其余 RHS 节点取 0")
+
+    def on_cycle(k, s, _writes):
+        if rec is not None:
+            rec.record(round((k + 1) * args.dt, 6), _row(s.last_values))
+
+    s = run_offline(pairs, n, dt=args.dt, inputs=inputs, on_cycle=on_cycle)
+    _report(s, log)
+    return 0 if not s.last_error else 1
+
+
+def _run_online(pairs, n: int, args, rec, log: logging.Logger) -> int:
+    from src import runtime as rt
+
+    url = args.opc_url or rt.get_endpoint_config()["url"]
+
+    def on_cycle(s):
+        # 在循环线程里、周期完整结束后记录 — 不会读到半个周期的数据
+        if rec is not None and s.started_at:
+            rec.record(round(time.time() - s.started_at, 3), _row(dict(s.last_values)))
+
+    ok, msg = rt.start(pairs, dt=args.dt, opc_url=url, on_cycle=on_cycle)
+    log.info(f"{msg} → {url}")
+    if not ok:
         return 1
-
-    log.info(f"块: {list(runner.blocks.keys())}")
-    log.info(f"执行顺序: {runner.order}")
-
-    n_steps = int(args.duration / dt)
-    log.info(f"将执行 {n_steps} 步 (dt={dt}s, duration={args.duration}s, "
-             f"模式={'online' if args.online else 'offline'})")
-
-    if args.online:
-        log.warning("在线模式骨架已就位,但 OPC 端到端尚未在 MVP 阶段验证。"
-                    "需要 NTVDPU 运行,且 tagmap.yaml 必须配置正确的 OPC 节点。")
-        return asyncio.run(_run_online(runner, n_steps, opc_url, args.tagmap,
-                                       output_csv, log))
-    else:
-        _run_offline(runner, n_steps, output_csv, log)
-        return 0
-
-
-def _run_offline(runner: GraphRunner, n_steps: int, output_csv: str,
-                 log: logging.Logger) -> None:
-    log.info("离线模式开始 - 跳过 OPC,纯本地步进")
-    for i in range(n_steps):
-        runner.step_once()
-        if (i + 1) % max(1, n_steps // 5) == 0:
-            log.info(f"  进度: {i+1}/{n_steps} 步, t={runner.t:.1f}s")
-    log.info(runner.recorder.summary() if runner.recorder else "(无 recorder)")
-    if runner.recorder is not None:
-        runner.recorder.to_csv(output_csv)
-
-
-async def _run_online(runner: GraphRunner, n_steps: int, opc_url: str,
-                      tagmap_path: str, output_csv: str,
-                      log: logging.Logger) -> int:
-    from src.adapter import OPCUAAdapter
-    tagmap = TagMap.from_yaml(tagmap_path)
-    if not tagmap.all_tags():
-        log.error("tagmap 为空 — 在线模式必须配置 tagmap.yaml")
-        return 3
-
-    adapter = OPCUAAdapter(opc_url, tagmap)
+    t_end = time.time() + args.duration
+    next_report = time.time() + 5
     try:
-        await adapter.connect()
-    except Exception as e:
-        log.error(f"OPC 连接失败: {e}")
-        return 4
-
-    try:
-        in_tags = tagmap.tags_by_direction("in")
-        out_tags = tagmap.tags_by_direction("out")
-        for i in range(n_steps):
-            # 读
-            if in_tags:
-                vals = await adapter.read_batch(in_tags)
-                for tag, v in vals.items():
-                    if v is None:
-                        continue
-                    # tag 命名约定: 'block.port' 直接映射到 GraphRunner 的端口
-                    if "." in tag:
-                        bname, port = tag.split(".", 1)
-                        # 把 OPC 读到的值放进 _outputs[(bname, port)]
-                        # 让下游块在 step 时取到这个值
-                        runner._outputs[(bname, port)] = float(v)
-            # 算
-            runner.step_once()
-            # 写
-            if out_tags:
-                write_payload = {}
-                for tag in out_tags:
-                    if "." in tag:
-                        bname, port = tag.split(".", 1)
-                        write_payload[tag] = runner.get_output(bname, port)
-                await adapter.write_batch(write_payload)
-
-            if (i + 1) % max(1, n_steps // 5) == 0:
-                log.info(f"  进度: {i+1}/{n_steps} 步, t={runner.t:.1f}s")
+        while time.time() < t_end:
+            s = rt.get_state()
+            if not s.running:
+                log.error(f"OPC 循环已退出: {s.last_error}")
+                break
+            if time.time() >= next_report:
+                # 只读原子量 (len/标量), 不在主线程遍历循环线程正在改的字典
+                log.info(f"  周期 {s.cycle_count}, 写失败节点 {len(s.node_write_fail)}, "
+                         f"跳过 {len(s.skip_count)} 对"
+                         + (f", 异常: {s.last_error}" if s.last_error else ""))
+                next_report += 5
+            time.sleep(args.dt)
+    except KeyboardInterrupt:
+        log.warning("Ctrl+C, 停止")
     finally:
-        await adapter.disconnect()
+        rt.stop()
+    _report(rt.get_state(), log)
+    return 0 if not rt.get_state().last_error else 1
 
-    log.info(runner.recorder.summary() if runner.recorder else "(无 recorder)")
-    if runner.recorder is not None:
-        runner.recorder.to_csv(output_csv)
-    return 0
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from src.runtime.recorder import DataRecorder
+
+    _setup_output()
+    log = logging.getLogger("cli.run")
+    pairs = _load_pairs(args.script, log)
+    if not pairs:
+        log.error("脚本解析失败或为空")
+        return 2
+    n = max(1, int(round(args.duration / args.dt)))
+    rec = DataRecorder() if args.csv else None
+    code = (_run_online if args.online else _run_offline)(pairs, n, args, rec, log)
+    if rec is not None and rec.count:
+        Path(args.csv).parent.mkdir(parents=True, exist_ok=True)
+        rec.to_csv(args.csv)
+        log.info(f"已写 {rec.count} 行 → {args.csv}")
+    return code
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    from src.dsl import collect_nodes, display_node
+    from src.opc_client.client import OPCClient
+    from src.runtime import get_endpoint_config
+
+    _setup_output()
+    log = logging.getLogger("cli.verify")
+    logging.getLogger("src.opc_client").setLevel(logging.ERROR)   # 逐点读失败日志太吵
+    pairs = _load_pairs(args.script, log)
+    if not pairs:
+        return 2
+    nodes = set()
+    for lhs, rhs in pairs:
+        if not lhs.startswith("$"):
+            nodes.add(lhs)
+        collect_nodes(rhs, nodes)
+    nodes = sorted(nodes)
+    url = args.opc_url or get_endpoint_config()["url"]
+    log.info(f"读 {len(nodes)} 个 OPC 节点 (LHS + RHS) ← {url}")
+
+    async def _read():
+        client = OPCClient(url)
+        await client.connect(retry_count=3, retry_interval=2.0)
+        try:
+            return await client.read_values(nodes)
+        finally:
+            await client.disconnect()
+
+    try:
+        vals = asyncio.run(_read())
+    except Exception as e:
+        log.error(f"OPC 连接/读取失败: {e}")
+        return 4
+    by_dpu = defaultdict(lambda: {"ok": 0, "fail": 0, "samples": []})
+    for node, v in zip(nodes, vals):
+        short = display_node(node)
+        slot = by_dpu[short.split(".", 1)[0]]
+        if v is None:
+            slot["fail"] += 1
+            if len(slot["samples"]) < SAMPLE_N:
+                slot["samples"].append(short)
+        else:
+            slot["ok"] += 1
+    total_fail = 0
+    for dpu in sorted(by_dpu):
+        slot = by_dpu[dpu]
+        total_fail += slot["fail"]
+        mark = "✓" if slot["fail"] == 0 else "✗"
+        print(f"{mark} {dpu}: 成功 {slot['ok']}, 失败 {slot['fail']}"
+              + (f"  例: {', '.join(slot['samples'])}" if slot["samples"] else ""))
+    print(f"合计 {len(nodes)} 个节点, 失败 {total_fail} 个")
+    return 0 if total_fail == 0 else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="src.cli", description="DCS 仿真平台 CLI")
+    p = argparse.ArgumentParser(prog="src.cli", description="LeDCSSIM CLI — 跑当前工程的 DSL 脚本")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    run = sub.add_parser("run", help="运行仿真")
-    run.add_argument("--models", default="config/models.yaml")
-    run.add_argument("--connections", default="config/connections.yaml")
-    run.add_argument("--tagmap", default="config/tagmap.yaml")
-    run.add_argument("--settings", default="config/sim_settings.yaml")
-    run.add_argument("--duration", type=float, default=30.0,
-                     help="仿真时长(秒),默认 30s")
-    run.add_argument("--online", action="store_true",
-                     help="在线模式连接 NTVDPU OPC UA Server")
+    run = sub.add_parser("run", help="运行脚本 (默认离线; --online 连 NTVDPU)")
+    run.add_argument("--duration", type=float, default=30.0, help="运行时长, 秒 (默认 30)")
+    run.add_argument("--dt", type=float, default=1.0, help="周期, 秒 (默认 1.0, 与 viewer 一致)")
+    run.add_argument("--online", action="store_true", help="在线: 连 NTVDPU OPC UA 闭环")
+    run.add_argument("--script", default=None, help="脚本文件 (默认当前工程 script.txt)")
+    run.add_argument("--inputs", default=None,
+                     help="离线输入 yaml {短码: 值}; 未给的 RHS 节点取 0")
+    run.add_argument("--csv", default=None, help="把每周期 LHS 值写到 CSV")
     run.add_argument("--opc-url", dest="opc_url", default=None,
-                     help="显式覆盖 OPC UA Server URL "
-                          "(优先级最高, 不指定则读当前工程的 opc_endpoints.yaml)")
+                     help="显式指定 OPC URL (默认读工程 opc_endpoints.yaml)")
     run.set_defaults(func=_cmd_run)
 
+    ver = sub.add_parser("verify", help="联机验证: 批量读脚本引用的全部 OPC 节点")
+    ver.add_argument("--script", default=None, help="脚本文件 (默认当前工程 script.txt)")
+    ver.add_argument("--opc-url", dest="opc_url", default=None)
+    ver.set_defaults(func=_cmd_verify)
     return p
 
 
 def main(argv=None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    args = build_parser().parse_args(argv)
     return args.func(args)
 
 

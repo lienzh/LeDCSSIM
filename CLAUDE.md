@@ -29,7 +29,7 @@ DCS 协调控制(CCS)逻辑仿真验证平台。Python 仿真模型通过 OPC UA
 **闭环流程**:模型算出工艺参数 → OPC UA 写入 NTVDPU → 控制逻辑产生控制指令 → OPC UA 读回 → 模型算下一步 → 循环。
 
 **核心设计诉求**:
-1. **可移植** — 换 DCS 厂家或换项目时,只重做适配层 + tagmap,模型库与引擎不动。
+1. **可复用** — 换项目(同为科远 NT6000)时只做工程目录(点表 / 脚本接口层 / 模型参数覆盖),平台代码不动。不为换厂家预留抽象(YAGNI)。
 2. **不重复造轮子** — 沿用 Block-Signal-Engine 范式;**不自研图形组态编辑器**(画布路线已否决,见第 6 节)。
 
 ## 3. 环境
@@ -43,13 +43,16 @@ DCS 协调控制(CCS)逻辑仿真验证平台。Python 仿真模型通过 OPC UA
 
 ## 4. 常用命令
 
-**目标态(MVP 完成后)**:
+**CLI**(不开 viewer 直接跑当前工程脚本,与 viewer【▶ 运行】同一引擎 `src/runtime`):
 ```bash
-# 离线运行(纯本地,不连 OPC,看模型自洽)
+# 离线运行(不连 OPC; RHS 输入取 0 或 --inputs <yaml>, 看模型自洽; --csv 落盘每周期值)
 py -3.12 -m src.cli run --duration 60
 
-# 在线运行(连 NTVDPU 闭环)
+# 在线运行(连 NTVDPU 闭环; 会写 DCS, 不要与 viewer【▶ 运行】同时开)
 py -3.12 -m src.cli run --online --duration 60
+
+# 联机验证: 批量读脚本引用的全部 OPC 节点, 按 DPU 统计成功/失败
+py -3.12 -m src.cli verify
 ```
 
 **配套工具**:
@@ -78,12 +81,6 @@ py -3.12 -m src.cli run --online --duration 60
 #   - 配置: OPC 端点切换 [本地]/[VM] (持久化, 顶栏 ✎ 改 VM IP)
 #   - 工程切换: 顶栏 工程 ▾ 下拉 (运行中禁止切换,切换清空内存 RS/LAG/$var 状态)
 py -3.12 -m src.viewer
-
-# 从 YQ3SIM-IO/*.csv 自动勾选 OPC 通讯(按 KKS 配对规则,改前自动备份)
-py -3.12 -m tools.mark_opc_communication
-
-# 从配对结果生成 ref 架构 yaml (models.generated.yaml 等)
-py -3.12 -m tools.generate_yaml_from_pairs
 
 # 工程创建向导:按容量模板创建/更新工程
 #   LH3 = 1000MW, 使用 CCS_1000 协调模型
@@ -115,7 +112,7 @@ DPU3013.SH0500.PRO21120.IN = 100.0             # SH 组态段 (无 HW. / .PV)
 - 工厂注册表:`src/models/dsl_registry.py` → `MODEL_FACTORIES` 字典
 - 当前 YQ3 为 660MW 机组,工程脚本使用 `CCS_660`;`CCS_660` 已按 YQ3 静态曲线(NE-uB/NE-PST/NE-DFW)校准 200-600MW 段,`CCS_1000` 仅保留为论文 1000MW preset
 - **加容量预设**:在 `MODEL_FACTORIES` 加一条 key + 新建对应参数 yaml,runtime 不动
-- 红线测试:`tests/test_models_isolation.py` — 保证 `src/models` 不依赖 viewer/flask/asyncua/opc_client/adapter
+- 红线测试:`tests/test_models_isolation.py`(模型库不依赖 viewer/runtime/dsl/prep/OPC/flask)+ `tests/test_architecture.py`(分层依赖)
 
 **viewer OPC 端点切换**(顶栏 `OPC: [本地] [VM] ✎`):
 - 配置文件:`projects/<工程>/opc_endpoints.yaml`(`.gitignore` 已排除,机器相关)
@@ -129,7 +126,7 @@ DPU3013.SH0500.PRO21120.IN = 100.0             # SH 组态段 (无 HW. / .PV)
 - **运行中不允许切换**,会提示先点 [■ 停止]
 - yaml 不存在时,首次启动 viewer 会写入默认 `mode=local`
 - API:`GET/POST /api/opc/endpoint`(切换),`GET/POST /api/opc/probe`(探活)
-- **唯一真相源**:所有组件(viewer / `src/cli` / `tools/verify_opc`)都经由 `src/project.py` 解析当前工程的 `opc_endpoints.yaml` 读端点,改一处全局生效;CLI 还可 `--opc-url` 显式覆盖
+- **唯一真相源**:所有组件(viewer / `src/cli`)都经由 `src/project.py` 解析当前工程的 `opc_endpoints.yaml` 读端点,改一处全局生效;CLI 还可 `--opc-url` 显式覆盖
 - **顶栏 🟢/🔴 实时状态点**:不点【▶ 运行】也能看到当前端点是否可达
   - 后台 5s 一次 OPC UA HELLO/ACK 协议级探活(不开 session,~10ms)
   - 🟢 + 延迟 ms = 端口可达且对端是 OPC Server
@@ -164,7 +161,7 @@ DPU3013.SH0500.PRO21120.IN = 100.0             # SH 组态段 (无 HW. / .PV)
 | **📥 上载** | 工程 → 本项目内存 | 锚定 LAG/RS state 到工程现状,第 1 周期写出 = 工程现状,无扰起步 | 工程状态变了 (VM 镜像还原 / CCMStudio 重下组态 / DCS 端被人改) |
 | **🔍 预演** | (无写,仅读+算) | 干运行一周期, 显示每个 OPC LHS 的 (算出 vs DCS 现状 vs 差值 vs 风险) | 上载后, 运行前, 验证脚本逻辑跟工程现状是否一致 |
 
-**上载的 4 步流程**(`runtime.py:reinit_lag_from_dcs`):
+**上载的 4 步流程**(`src/runtime/workflow.py:reinit_lag_from_dcs`):
 1. 检查 OPC 状态(单独探活,~10ms)
 2. 读 DCS 当前值 — 所有 LHS (LAG/RS 用于锚定) + 所有 RHS 引用的 OPC 节点 (用于面板"读取"列显示)
 3. 无扰跟踪同步:
@@ -175,91 +172,28 @@ DPU3013.SH0500.PRO21120.IN = 100.0             # SH 组态段 (无 HW. / .PV)
    - 读到的 DCS 值灌进 `last_read`(面板"读取"列立刻反映)
 4. 待用户点【▶ 运行】
 
-**LAG 跟踪初始化**(`_eval_rhs` 默认行为):
+**LAG 跟踪初始化**(`src/dsl/evaluator.py:eval_rhs` 默认行为):
 - `y_prev = s.lag_state.get(key, x)` — 首次评估默认 `y_prev = 当前输入 x`
 - 全新启动 LAG 立即稳态(不再从 0 爬升 4-5τ)
 - 已锚定的 LAG(上载后 / 镜像下载后)用锚定值
 
-> **画布资产已清理(2026-06-13,阶段 B 完成)**:旧画布 Web(`src/web/`)、旧引擎(`src/sim_engine/graph_runner.py / engine.py / pairing_runner.py / ccs_model.py / demo_model.py / model.py`、旧 `py -3.12 -m src.sim_engine` CLI)、画布 config(`block_library.yaml / variables.yaml / scenarios.yaml / models/*.json / io_pairing*`)全部删除。`src/sim_engine/` 仅留 `recorder.py` + `io_pairing_gen.py`(已升格为正式工具)。详见第 7 节。
+> **画布资产已清理(2026-06-13,阶段 B 完成)**:旧画布 Web(`src/web/`)、旧引擎(`src/sim_engine/graph_runner.py / engine.py / pairing_runner.py / ccs_model.py / demo_model.py / model.py`、旧 `py -3.12 -m src.sim_engine` CLI)、画布 config(`block_library.yaml / variables.yaml / scenarios.yaml / models/*.json / io_pairing*`)全部删除。2026-10-26 架构重构后 `src/sim_engine/` 也已拆分归位(`io_pairing_gen` → `src/prep/io_pairing.py`,`recorder` → `src/runtime/recorder.py`)。详见第 5、7 节。
 
-## 5. 目标架构(4 层)
+## 5. 架构(2026-10-26 重构后)
 
-```
-配置层(Config, 数据驱动)
-  models.yaml       — 实例化哪些块、各自参数
-  connections.yaml  — 块间信号连接
-  tagmap.yaml       — 仿真变量 ↔ OPC 节点 + 量程/单位换算
-  sim_settings.yaml — 步长、OPC 连接参数、记录器配置
-        │
-        ▼
-引擎层(Engine)
-  - 加载配置 → 实例化 Block → 拓扑排序
-  - 固定周期主循环:批量读 OPC → step 所有块 → 批量写 OPC
-  - 数据写 CSV(Recorder 是 engine 内的小模块,不独立成层)
-        │
-   ┌────┴────┐
-   ▼         ▼
-模型库(Lib) 适配层(Adapter)
-原子模型类   封装 asyncua;对上暴露与协议无关的批量读写接口
-```
-
-**可移植性来源**:适配层 + tagmap。**复用性来源**:模型库。
-
-**仿真逻辑分两类**(对应 MVP 两个目标):
-1. **直通(DirectThrough)**:阀门指令读到 → 直接当反馈写回。对应 Block:`DirectThrough`。
-2. **建模(FirstOrder)**:阀门指令 → 一阶惯性 → 当流量反馈写回。对应 Block:`FirstOrder`。
-
-新增第三种(PID/限幅/选择)只是再加一个 Block 类,引擎和配置不改。
-
-### 5.1 目录结构(目标态)
+完整说明见 **`docs/ARCHITECTURE.md`**(唯一事实源),这里只留摘要:
 
 ```
-src/
-  adapter/          # 协议适配层
-    base.py         # 协议无关接口(read_batch / write_batch)
-    opc_ua.py       # asyncua 实现(由 src/opc_client/client.py 迁移)
-  models/           # 原子模型库(由 src/blocks/ 迁移并改接口)
-    base.py         # Block 基类:step(inputs, dt) -> dict / reset(state=None)
-    basic.py        # MVP 必需:DirectThrough, FirstOrder。后续按需加 PID/Limiter/选择等
-  engine/           # 仿真引擎
-    runner.py       # 加载 YAML → 实例化 → 拓扑 → 主循环(读-算-写三段)
-    tagmap.py       # 加载 tagmap.yaml + 物理量/工程量换算(MVP 阶段就一个薄文件)
-    recorder.py     # 数据记录器 → CSV(沿用 src/sim_engine/recorder.py)
-  cli/
-    main.py         # `py -3.12 -m src.cli run [--online] --duration N`
-  viewer/           # 只读 Web 仪表板(端口 5002)
-    app.py          # Flask 单页 — 展示 blocks/connections/tagmap + 最新 CSV
-    __main__.py     # `py -3.12 -m src.viewer` 启动
-
-tools/              # 工程辅助脚本(独立可跑,与核心代码解耦)
-  mark_opc_communication.py    # YQ3SIM-IO/*.csv 批量勾选 OPC 通讯
-  generate_yaml_from_pairs.py  # 配对结果 → ref 架构 yaml
-                    # 后续按需加: OPC 节点批量扫描、AI 通道开通辅助、变量名归一化检查
-
-config/
-  models.yaml  connections.yaml  tagmap.yaml  sim_settings.yaml
-
-tests/  docs/
+viewer (Flask :5002) / cli  →  runtime (运行态·OPC 循环·上载预演·镜像·端点)  →  dsl (解析·函数表·求值·校验, 纯计算)  →  models
+viewer → prep (点表配对·点表增删写回 NT6000·脚本草稿生成) → models
+OPC 读写只经 src/opc_client;工程路径只经 src/project.py
 ```
 
-> **注**:`tagmap` 放在 `src/engine/` 内而非独立 `src/mapping/` 目录 — MVP 阶段它就是个"读 YAML + 做量程换算"的薄文件,独立成层属于过度抽象。未来如果换算逻辑复杂到需要独立模块再升格。
-
-### 5.2 各层职责要点
-
-- **Adapter**:只此一层出现 `asyncua` / `ns=…;s=…`。批量读写,禁止逐点同步。PV 读取用 `read_data_value(raise_on_bad_status=False)`(NTVDPU 无卡件状态是 `UncertainInitialValue`)。
-- **Models**:统一接口 `step(inputs: dict, dt: float) -> dict` + `reset(state=None)`。新增模型 = 加一个类,引擎和配置机制不改。
-  - **MVP 必需块**(两个):`DirectThrough`(直通,支持可配置一阶滞后)、`FirstOrder`(一阶惯性)。
-  - **常用辅助块**(按需实现,不超前):
-    - `CON`(常数):0 输入 1 输出,提供初值或固定信号源
-    - `DELAY`(一拍延迟):1 输入 1 输出,输出延迟一个仿真周期 — **打破纯代数环的唯一工程手段**,引擎检测到代数环时用户应该插这个
-  - **不再需要的画布专用块**:`comment`(文本注释)— 仅画布渲染用途,新架构里 YAML 注释即可
-- **Engine**:
-  - 加载 4 个 YAML → 实例化 Block → 拓扑排序(检测到纯代数环则报错退出,提示用户在环路中插入 `DELAY` 块或重组连接)
-  - 主循环严格**读-算-写三段式**:`adapter.read_batch(in_tags) → for block in topo_order: block.step() → adapter.write_batch(out_tags)`
-  - 离线模式跳过 read/write,只 step 模型 + 写 CSV,用于本地自洽测试
-- **tagmap**:单条目字段 MVP 够用即可:`tag / opc_node / direction(in|out) / dtype / range_low / range_high`。可选:`redundant_nodes`(冗余通道列表,三取中/二取一时用)、`scale`(非线性换算)。物理量/工程量换算在本层做,模型层只见物理量。
-  - OPC Server 地址(`opc.tcp://localhost:9440`)和 DPU 节点(`DPU3013`)放在 `sim_settings.yaml`,不在 tagmap 重复。
-- **Recorder**:每步追加被关注 tag 的值,落 CSV。MVP 不需要 Parquet/滚动文件/降频。
+- **dsl 是纯计算层**:不连 OPC、不依赖 Flask/runtime/viewer,离线脚本可直接 import。
+- **函数表单一来源**:`src/dsl/functions.py`(内置函数)+ `src/models/dsl_registry.py`(模型工厂);解析校验、求值、编辑器高亮/函数清单都从这里取。
+- **在线循环与离线运行共用 `runtime.engine.evaluate_cycle`**,两条路径语义一致。
+- 依赖只能向下,由 `tests/test_architecture.py` 与 `tests/test_models_isolation.py` 锁定。
+- 第二套引擎(YAML GraphRunner:`src/engine/`、`src/adapter/`、`src/blocks/`、`config/{models,connections,tagmap,sim_settings,opc_mapping}.yaml`、viewer 的 `/` 看板与 `/edit`)已于 2026-10-26 删除,git 历史可查。
 
 ## 6. 为什么放弃画布(已决策,不要建议恢复)
 
@@ -272,33 +206,27 @@ tests/  docs/
 
 → **不要建议引入任何形式的画布、组态编辑器、画布查看器、SAMA 渲染器**,除非用户在新会话中明确要求重新讨论这个决策。
 
-## 7. 当前代码现状(画布已清理,2026-06-13)
+## 7. 代码地图与改动入口(2026-10-26)
 
-画布架构已删除(阶段 B 完成)。实际运行路线是 **DSL 脚本 + viewer runtime + 工程目录化**:
-- **入口**:`py -3.12 -m src.viewer`(端口 5002),`/script` 页 DSL 赋值脚本 + OPC 实时桥接
-- **模型库**:`src/models/`(`ccs_usc_otbt.py` / `steam.py` + `dsl_registry.py` 工厂注册表);红线测试 `tests/test_models_isolation.py` 锁死"不依赖 viewer/flask/asyncua/opc_client/adapter"
-- **工程上下文**:`src/project.py`(工程 = `projects/<name>/` 目录,唯一真相源)
-- **OPC 适配**:`src/opc_client/client.py`
-- **新架构骨架**(已写,部分用作 YAML 校验):`src/engine/`(`runner.py` GraphRunner / `tagmap.py` / `recorder.py`)、`src/adapter/`、`src/models/base.py + basic.py`
+实际运行路线:**DSL 脚本 + runtime + 工程目录**。入口:`py -3.12 -m src.viewer`(端口 5002,`/script` 页)与 `py -3.12 -m src.cli`。
 
-**已删除**(画布资产,git 历史可查):`src/web/`(整个 Drawflow 前端)、`src/sim_engine/{graph_runner,engine,pairing_runner,ccs_model,demo_model,model}.py`、旧 `py -3.12 -m src.sim_engine` CLI、`tools/min_loop_demo.py`、画布测试、`config/{block_library,variables,scenarios}.yaml`、`config/models/*.json`、`config/io_pairing*.yaml`。
-
-**`src/sim_engine/` 残留(已升格为正式工具,继续维护)**:
-- `io_pairing_gen.py` — KKS 配对算法(`pair_analog` AQ↔AI、`pair_digital` DQ↔DI),`tools/` 和 viewer 都依赖
-- `recorder.py` — 数据记录器,`src/engine/` 复用
-
-**新功能/修改去哪里**:
 | 类别 | 位置 |
 |---|---|
-| OPC 通信改动 | `src/opc_client/client.py` |
-| 新增模型 | `src/models/` 新建类(接口 `step(...) -> tuple`)+ `dsl_registry.py` 注册成 DSL 工厂函数 |
-| 新增 DSL 算法块 | `src/viewer/runtime.py` 的 `FUNC_ARITY` + `_eval_rhs` |
+| OPC 通信改动 | `src/opc_client/client.py`(第 8 节硬约束) |
+| 新增 DSL 内置函数 | `src/dsl/functions.py` 的 `BUILTINS`(纯函数给 `impl`;有状态的在 `src/dsl/evaluator.py:eval_rhs` 加分支) |
+| 新增模型 | `src/models/` 新建类(接口 `step(*inputs, dt) -> tuple`)+ `dsl_registry.py` 注册成 DSL 工厂函数 |
+| 改语法/解析 | `src/dsl/parser.py`(地址规则 `src/dsl/syntax.py`) |
+| 改运行循环/读写策略 | `src/runtime/engine.py` |
+| 改上载/预演/状态清理 | `src/runtime/workflow.py`;镜像 `src/runtime/snapshot.py` |
 | 工程/路径相关 | `src/project.py` |
-| 配对/点表工具 | `src/sim_engine/io_pairing_gen.py` + `tools/` |
-| 生成器规则(设备词表/白名单) | `config/drivers/{vocab,devices}.yaml`;引擎在 `src/viewer/gen/`(rules/generator/gateway) |
-| 柜间通讯生成 | `projects/<工程>/gateway.csv`(归一化柜间点对点表,Excel 清册转入);引擎 `src/viewer/gen/gateway.py` |
+| 配对/点表工具 | `src/prep/io_pairing.py`、`src/prep/io_table_manager.py` |
+| 生成器规则(设备词表/白名单) | `config/drivers/{vocab,devices}.yaml`;引擎在 `src/prep/gen/`(rules/generator/gateway/manual) |
+| 柜间通讯生成 | `projects/<工程>/gateway.csv`(归一化柜间点对点表,Excel 清册转入);引擎 `src/prep/gen/gateway.py` |
+| 页面 | `src/viewer/templates/script.html` + `src/viewer/static/script.{js,css}`;API 路由 `src/viewer/app.py` |
 
-**后续路线**(见架构讨论):容量模板(`projects/_templates/`)。控制优化暂不建框架(模型库可独立 import 即留好了空间)。
+**画布资产**(2026-06-13 删除,git 历史可查):`src/web/`、旧 `src/sim_engine` 画布引擎与 CLI、画布 config 与测试。画布期文档已归档到 `docs/archive/`。
+
+**后续路线**:容量模板(`projects/_templates/`);OPC 点表工具链(清理自动化 / 筛选规则化,见用户待优化项);待决的行为问题见 `docs/ARCHITECTURE.md` 第 8 节。
 
 ## 8. OPC UA 通讯方案(已验证,DCS 硬约束)
 
@@ -474,24 +402,17 @@ viewer 顶栏支持 `[本地] / [VM]` 切换(见第 4 节"viewer OPC 端点切�
 - 在线模式校验 `SourceTimestamp`(见第 8.4)
 - OPC 地址在代码内统一格式:**去 `ns=0;s=`、`s=` 前缀和 DPU 名前缀,大写比较**(防重复和匹配失败,见开发原则第 4 条)
 
-### 10.2 功能块规范(目标接口)
+### 10.2 模型与 DSL 函数规范
 
-- 所有功能块继承 `Block` 基类(`src/models/base.py`)
-- 统一接口(MVP 阶段就这两个方法,不要加 snapshot/序列化等):
-  ```python
-  class Block:
-      def __init__(self, name: str, params: dict): ...
-      def step(self, inputs: dict, dt: float) -> dict: ...
-      def reset(self, state: dict | None = None) -> None: ...
-  ```
-- 旧接口 `calc(input, dt) -> output` 单值版本**仅过渡期内** `src/blocks/` 还在用;迁到 `src/models/` 时必须改新接口
-- 每个块独立无状态依赖,可自由组合
+- **模型**(`src/models/`):纯计算类,`step(*inputs, dt) -> tuple`(顺序 = 注册表 `pins`);需要上载锚定的提供 `get_state()` / `set_state()`。参数进 `config/ccs_models/*.yaml`,工程级覆盖进 `projects/<工程>/model_overrides.yaml`。
+- **DSL 内置函数**(`src/dsl/functions.py`):纯函数 `impl(vals) -> value`,参数已求值;数据不全抛 `SkipCycle`(跳过该行本周期)。有状态函数(RS/LAG/模型实例)的状态统一放 `EvalState`,不要在函数里藏全局状态。
+- 不加 snapshot/序列化等额外接口,除非用户明确要求。
 
 ## 11. 给 Claude 的工作指引
 
-- 动手前对照第 7 节看改动落在哪一层(模型库 / 工程上下文 / OPC 适配 / DSL runtime / viewer),是否影响可移植性。
+- 动手前对照第 5、7 节看改动落在哪一层(models / dsl / runtime / prep / opc_client / viewer / cli),不要破坏分层依赖(`tests/test_architecture.py`)。
 - 提改动时,说明它在架构中的位置。
-- **不要建议引入图形化组态编辑器、画布查看器、SAMA 渲染器或重型仿真框架**(第 6 节已否决)。如果未来真要做查看器,从 YAML 单向渲染,不做双向编辑。
+- **不要建议引入图形化组态编辑器、画布查看器、SAMA 渲染器或重型仿真框架**(第 6 节已否决)。如果未来真要做查看器,从 DSL 脚本单向渲染,不做双向编辑。
 - **不要主动设计**:故障注入、运行控制(暂停/单步/加速/回带)、工况快照(IC/snapshot)、scenarios 工况库、DAE 隐式求解、测试框架 — 这些都暂不在 MVP 范围内,只有用户明确点名才做。
 - 新增模型时,在 `src/models/` 写类(`step(...) -> tuple`)+ `dsl_registry.py` 注册成 DSL 工厂,并给单元测试。
 - 修改 OPC 相关代码时,务必检查第 8 节硬约束(AI/DI 写 PV、写类型双向 fallback、批量读写、`raise_on_bad_status=False`)。

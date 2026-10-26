@@ -1,6 +1,6 @@
 # YQ3 工程 — 660MW USC, 现网首个工程
 # io_dir: 简化点表目录 (viewer @ 补全 / 脚本生成扫这里)
-# io_full_dir: 全量点表目录 (tools/generate_yaml_from_pairs 配对用)
+# io_full_dir: 全量点表目录 (点表工具用; 运行时不读)
 display: YQ3 (660MW)
 io_dir: YQ3SIM-IO/SIMPLE/简化
 io_full_dir: YQ3SIM-IO

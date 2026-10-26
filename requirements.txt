@@ -4,6 +4,7 @@
 asyncua==1.1.8
 Flask==3.1.1
 PyYAML==6.0.2
+iapws>=1.5        # STEAM_T 水蒸气物性 (src/models/steam.py); 缺失时 STEAM_T 不可用
 pandas==2.2.3
 matplotlib==3.10.3
 PyMuPDF==1.26.3

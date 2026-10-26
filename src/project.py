@@ -2,7 +2,7 @@
 """工程上下文 — "工程 = projects/<name>/ 目录" 的唯一真相源
 
 所有组件 (viewer / src.cli / tools) 都从这里解析"当前工程"的文件路径:
-    脚本 / 脚本备份 / 状态镜像 / OPC 端点 / 点表目录 / generated yaml
+    脚本 / 脚本备份 / 状态镜像 / OPC 端点 / 点表目录 / 工具产物 (generated/)
 
 激活指针存 config/active_project.yaml (机器相关, gitignore):
     active: yq3
@@ -81,7 +81,7 @@ class ProjectPaths:
         # 找不到简化点表时的回退 glob 列表 (仓库根相对), 如老命名 YQ3SIM-IO/DPU*.csv
         self.io_fallback_globs = [str(g) for g in (meta.get("io_fallback_globs") or [])]
 
-        # 全量/粗筛点表目录 (tools/generate_yaml_from_pairs 用).
+        # 全量/粗筛点表目录 (点表工具用; 运行时不读).
         # 老工程若显式配置 io_dir 但没配 io_full_dir, 继续沿用 io_dir, 避免改变既有语义.
         if meta.get("io_full_dir"):
             self.io_full_dir = Path(meta.get("io_full_dir"))

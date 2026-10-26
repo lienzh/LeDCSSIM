@@ -3,7 +3,9 @@
 from pathlib import Path
 
 import src.project as prj
-import src.viewer.runtime as rt
+from src import dsl
+from src.prep.gen import manual
+from src.runtime import engine
 
 
 def _setup_project(tmp_path, monkeypatch):
@@ -34,7 +36,7 @@ def _setup_project(tmp_path, monkeypatch):
 def test_validate_project_script_detects_unsafe_lhs(tmp_path, monkeypatch):
     pp = _setup_project(tmp_path, monkeypatch)
 
-    result = rt.validate_project_script(
+    result = dsl.validate_project_script(
         "DPU3001.AQ010101 = 1\n"
         "DPU3001.AI010101 = DPU3001.AQ010101\n",
         project_paths=pp,
@@ -48,7 +50,7 @@ def test_validate_project_script_detects_unsafe_lhs(tmp_path, monkeypatch):
 def test_validate_project_script_accepts_feedback_lhs_and_model_factory(tmp_path, monkeypatch):
     pp = _setup_project(tmp_path, monkeypatch)
 
-    result = rt.validate_project_script(
+    result = dsl.validate_project_script(
         "$m = CCS_1000(1, 1, 1)\n"
         "DPU3001.AI010101 = $m.NE\n"
         "DPU3001.DI010101 = DPU3001.DQ010101\n",
@@ -67,7 +69,7 @@ def test_validate_project_script_accepts_feedback_lhs_and_model_factory(tmp_path
 def test_validate_project_script_reports_missing_points(tmp_path, monkeypatch):
     pp = _setup_project(tmp_path, monkeypatch)
 
-    result = rt.validate_project_script(
+    result = dsl.validate_project_script(
         "DPU3001.AI999999 = DPU3001.AQ010101\n",
         project_paths=pp,
     )
@@ -77,7 +79,7 @@ def test_validate_project_script_reports_missing_points(tmp_path, monkeypatch):
 
 
 def test_parse_script_accepts_multiline_char():
-    pairs = rt.parse_script(
+    pairs = dsl.parse_script(
         "$Coal_tph = 217.1\n"
         "$BP_SteamRef_tph = CHAR($Coal_tph,\n"
         "  0, 0,\n"
@@ -125,22 +127,22 @@ def test_merge_manual_model_blocks_preserves_marked_section():
     generated = "# 自动生成设备段\nDPU3001.AI010101 = DPU3001.AQ010101\n"
     current = (
         "# 旧设备段\n"
-        f"{rt.MANUAL_MODEL_BEGIN}\n"
+        f"{manual.MANUAL_MODEL_BEGIN}\n"
         "$m = CCS_1000(1, 1, 1)\n"
         "DPU3001.AI010101 = $m.NE\n"
-        f"{rt.MANUAL_MODEL_END}\n"
+        f"{manual.MANUAL_MODEL_END}\n"
     )
 
-    merged = rt.merge_manual_model_blocks(generated, current)
-    merged2 = rt.merge_manual_model_blocks(merged, current)
+    merged = manual.merge_manual_model_blocks(generated, current)
+    merged2 = manual.merge_manual_model_blocks(merged, current)
 
     assert "# 自动生成设备段" in merged
     assert "$m = CCS_1000" in merged
-    assert merged.count(rt.MANUAL_MODEL_BEGIN) == 1
-    assert merged2.count(rt.MANUAL_MODEL_BEGIN) == 1
+    assert merged.count(manual.MANUAL_MODEL_BEGIN) == 1
+    assert merged2.count(manual.MANUAL_MODEL_BEGIN) == 1
 
 
 def test_write_ineffective_tolerance_allows_small_analog_deviation():
-    assert rt._write_effectively_equal(25.79, 25.76) is True
-    assert rt._write_effectively_equal(25.79, 24.9) is False
-    assert rt._write_effectively_equal(True, 0) is False
+    assert engine.write_effectively_equal(25.79, 25.76) is True
+    assert engine.write_effectively_equal(25.79, 24.9) is False
+    assert engine.write_effectively_equal(True, 0) is False
