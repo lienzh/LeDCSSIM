@@ -53,6 +53,9 @@ py -3.12 -m src.cli run --online --duration 60
 
 # 联机验证: 批量读脚本引用的全部 OPC 节点, 按 DPU 统计成功/失败
 py -3.12 -m src.cli verify
+
+# 打印设备模板 (DEFINE/USE/INCLUDE) 展开后的脚本, -n 标主脚本行号
+py -3.12 -m src.cli expand -n
 ```
 
 **配套工具**:
@@ -93,6 +96,13 @@ py -3.12 -m tools.create_project --name lh3 --template usc_ccs_1000mw --display 
 - 回退路径:同 project.yaml 的 `io_fallback_globs` 列表;全量/粗筛点表目录用 `io_full_dir`,默认 `projects/<name>/io/filtered`
 - YQ3 是历史工程,仍可显式配置 `io_dir: YQ3SIM-IO/SIMPLE/简化`;新工程不要再使用 `simple/简化` 这种双层目录
 - 文件名后缀 `_S`/`-S` 自动剥离为 DPU 名(如 `3013_S` → `DPU3013`)
+
+**设备模板**(多台同类设备不复制粘贴,见 `docs/ARCHITECTURE.md` 第 5 节):
+```
+INCLUDE coal_mill.dsl              # 模板库: 工程目录优先, 其次 config/dsl_lib/
+USE COAL_MILL(A, Mill)             # 展开一份, 模板体内 {X} {RUN} 被替换
+DEFINE MY_TPL(X) ... END           # 工程内自定义模板
+```
 
 **DSL 脚本语法概要** (完整说明按 F1 弹帮助):
 ```
@@ -220,7 +230,8 @@ OPC 读写只经 src/opc_client;工程路径只经 src/project.py
 | 改上载/预演/状态清理 | `src/runtime/workflow.py`;镜像 `src/runtime/snapshot.py` |
 | 工程/路径相关 | `src/project.py` |
 | 配对/点表工具 | `src/prep/io_pairing.py`、`src/prep/io_table_manager.py` |
-| 生成器规则(设备词表/白名单) | `config/drivers/{vocab,devices}.yaml`;引擎在 `src/prep/gen/`(rules/generator/gateway/manual) |
+| 生成器规则(设备词表/白名单/KKS) | `config/drivers/{vocab,devices,kks}.yaml`(工程级 `projects/<工程>/drivers/` 优先);引擎在 `src/prep/gen/` |
+| 设备模板库 | `config/dsl_lib/*.dsl`(平台);展开逻辑 `src/dsl/macro.py` |
 | 柜间通讯生成 | `projects/<工程>/gateway.csv`(归一化柜间点对点表,Excel 清册转入);引擎 `src/prep/gen/gateway.py` |
 | 页面 | `src/viewer/templates/script.html` + `src/viewer/static/script.{js,css}`;API 路由 `src/viewer/app.py` |
 

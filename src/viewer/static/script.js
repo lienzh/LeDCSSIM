@@ -913,6 +913,24 @@ DPU3013.AI_Tfw(给水温度) = STEAM_T(DPU3013.AQ_HFW, DPU3013.AQ_PECO)
 $T_sep(分离器温度) = STEAM_T($YQ3.HM, $YQ3.PST)
 DPU3013.AI_TM = $T_sep</pre>
 
+<h3>设备模板 — DEFINE / USE / INCLUDE</h3>
+<p>多台同类设备 (A~F 磨、A/B 侧风机) 的模型写一次, 每台 USE 一行展开; 展开是纯文本替换, 运行时与手写完全一样。
+模板体只引用 <code>$</code> 变量, 点号在接口层绑定。报错行号指回本编辑器里的行 (附展开出处)。</p>
+<table>
+  <tr><th>写法</th><th>含义</th></tr>
+  <tr><td class="fn">INCLUDE coal_mill.dsl</td><td>引入模板库: 先找本工程目录, 再找平台库 config/dsl_lib/ (同一文件只引一次)</td></tr>
+  <tr><td class="fn">DEFINE 名(形参, ...)<br>... <br>END</td><td>定义模板, 体内用 <code>{形参}</code> 占位; 可先用后定义, 模板内可再 USE</td></tr>
+  <tr><td class="fn">USE 名(实参, ...)</td><td>在此处展开一份 (实参只允许字母/数字/下划线/点/负号)</td></tr>
+</table>
+<pre># 平台库 config/dsl_lib/coal_mill.dsl 里的 COAL_MILL(X, RUN) 需要接口变量:
+#   $Feeder_{X}_StartCmd/StopCmd  $Mill_{X}_StartCmd/StopCmd  $Mill_{X}_HotCmd/ColdCmd/CoalCmd
+INCLUDE coal_mill.dsl
+$Mill_A_StartCmd = DPU3002.DQ060613(A磨煤机启指令)     # 接口层: 绑定点号
+...
+USE COAL_MILL(A, Mill)                                # 模型层: 一行展开整台磨
+DPU3002.DI060301(A磨煤机启状态) = $Mill_A_Run          # 反馈写出</pre>
+<p>查看展开结果: <code>py -3.12 -m src.cli expand -n</code>。编辑器会把"引用了后面才定义的 $var"的行标黄 (该行读到的是上一周期值)。</p>
+
 <h2>3. 快捷键</h2>
 <table>
   <tr><th>键</th><th>动作</th></tr>
@@ -940,6 +958,7 @@ DPU3013.AI_TM = $T_sep</pre>
   <tr><td><span style="background:#888;color:#fff;padding:0 6px">灰</span></td><td>注释 / 描述括号</td><td><code style="color:#888"># 注释</code></td></tr>
   <tr><td><span style="background:#90c;color:#fff;padding:0 6px">紫</span></td><td>中间变量 $xxx</td><td><code style="color:#90c">$fw_safe</code></td></tr>
   <tr><td><span style="background:#06a;color:#fff;padding:0 6px">蓝</span></td><td>函数名</td><td><code style="color:#06a">RS LAG LIMIT</code></td></tr>
+  <tr><td><span style="background:#a50;color:#fff;padding:0 6px">棕</span></td><td>模板关键字</td><td><code style="color:#a50">DEFINE USE END INCLUDE</code></td></tr>
   <tr><td><span style="background:#048;color:#fff;padding:0 6px">深蓝</span></td><td>OPC 短码</td><td><code style="color:#048">DPU3013.AI010502</code></td></tr>
   <tr><td><span style="background:#c60;color:#fff;padding:0 6px">橙</span></td><td>数字常数</td><td><code style="color:#c60">50.0 3 -1.5</code></td></tr>
 </table>
