@@ -90,6 +90,15 @@ class ProjectPaths:
         else:
             self.io_full_dir = self.io_filtered_dir
 
+        # NT6000 工程定位 (点表增删写回 tag.csv 用), 均可选:
+        #   nt6000_home    安装目录, 如 D:/NT6000V5 (缺省: 环境变量 NT6000_HOME, 再缺省 D:/NT6000V5)
+        #   nt6000_project NT6000 磁盘工程目录名, 如 demo (缺省: 在 project/ 下搜索)
+        #   nt6000_network 网络名, 如 network3 (缺省: 搜索)
+        # 一台机器上有多个 NT6000 工程且 DPU 同名时必须填, 否则写回会因匹配到多份而拒绝.
+        self.nt6000_home = meta.get("nt6000_home") or None
+        self.nt6000_project = meta.get("nt6000_project") or None
+        self.nt6000_network = meta.get("nt6000_network") or None
+
         # 驱动规则目录: 工程级 projects/<name>/drivers/ 优先, 否则仓库默认 config/drivers/
         _proj_drivers = self.root / "drivers"
         self.drivers_dir = _proj_drivers if _proj_drivers.is_dir() else Path("config/drivers")

@@ -320,11 +320,14 @@ def _nt6000_tag_paths(project_paths, dpu: str) -> tuple[list[Path], list[dict], 
         return [], [{"dpu": dpu, "reason": "未找到 NT6000_HOME 或 D:/NT6000V5"}], None
 
     ndpu = normalize_dpu(dpu)
-    matches = sorted((home / "project").glob(f"*/network/*/DPU/{ndpu}/tag.csv"))
+    nt_proj = getattr(project_paths, "nt6000_project", None) or "*"
+    nt_net = getattr(project_paths, "nt6000_network", None) or "*"
+    matches = sorted((home / "project").glob(f"{nt_proj}/network/{nt_net}/DPU/{ndpu}/tag.csv"))
     if not matches:
         return [], [{"dpu": ndpu, "reason": f"NT6000 project 下找不到 {ndpu}/tag.csv"}], home
     if len(matches) > 1:
-        return [], [{"dpu": ndpu, "reason": f"NT6000 project 下有多个 {ndpu}/tag.csv, 不自动选择"}], home
+        return [], [{"dpu": ndpu, "reason": f"NT6000 project 下有多个 {ndpu}/tag.csv, 不自动选择 "
+                                            f"(在 project.yaml 填 nt6000_project / nt6000_network 指定)"}], home
 
     project_tag = matches[0]
     rel = project_tag.relative_to(home / "project")

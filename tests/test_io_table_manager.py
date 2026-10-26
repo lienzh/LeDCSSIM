@@ -265,3 +265,30 @@ def test_mark_opc_visible_uses_full_node_for_sh_points(tmp_path):
     assert marked["visible"] == 1
     assert marked["missing"] == 0
     assert marked["items"][0]["opc_visible"] is True
+
+
+def test_nt6000_project_selection_when_dpu_exists_in_two_projects(tmp_path):
+    """同机多个 NT6000 工程含同名 DPU: 未指定时拒绝自动选择, 指定 nt6000_project 后写对工程"""
+    pp = _paths(tmp_path)
+    pp.nt6000_home = tmp_path / "NT6000V5"
+    for nt_proj in ("demo", "other"):
+        p = pp.nt6000_home / "project" / nt_proj / "network" / "network3" / "DPU" / "DPU3001" / "tag.csv"
+        _write_nt_tag(p, [])
+    paths, warnings, _home = mgr._nt6000_tag_paths(pp, "DPU3001")
+    assert paths == [] and "nt6000_project" in warnings[0]["reason"]
+
+    pp.nt6000_project = "other"
+    paths, _warnings, _home = mgr._nt6000_tag_paths(pp, "DPU3001")
+    assert paths and paths[0].parts[-6] == "other"
+
+
+def test_project_yaml_nt6000_fields(tmp_path, monkeypatch):
+    import src.project as prj
+
+    monkeypatch.setattr(prj, "PROJECTS_ROOT", tmp_path / "projects")
+    root = tmp_path / "projects" / "demo"
+    root.mkdir(parents=True)
+    (root / "project.yaml").write_text(
+        "nt6000_home: D:/NT6000V5\nnt6000_project: demo\nnt6000_network: network3\n", encoding="utf-8")
+    p = prj.paths("demo")
+    assert (p.nt6000_home, p.nt6000_project, p.nt6000_network) == ("D:/NT6000V5", "demo", "network3")

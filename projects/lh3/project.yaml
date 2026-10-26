@@ -11,3 +11,9 @@ io_filtered_dir: projects/lh3/io/filtered
 io_simple_dir: projects/lh3/io/simple
 io_fallback_globs:
   - projects/lh3/io/filtered/DPU*.csv
+
+# NT6000 工程定位 (点表增删写回 tag.csv 用; 同机有多个 NT6000 工程含同名 DPU 时必须填)
+# 据 docs/opc_dpu_coarse_screening_network3.md, LH3 对应 NT6000 磁盘工程 demo / network3, 确认后取消注释:
+# nt6000_home: D:/NT6000V5
+# nt6000_project: demo
+# nt6000_network: network3
