@@ -70,15 +70,46 @@ def test_viewer_root_redirects_to_script():
     assert r.headers["Location"].endswith("/script")
 
 
-def test_offline_cycle_exception_does_not_abort_run():
-    """与在线循环一致: 某周期求值异常 (0 ** -1) 只作废该周期, 记 last_error, 不抛出"""
-    from src.dsl import parse_script
+def test_line_exception_only_skips_that_line():
+    """单行求值异常 (0 ** -1) 只跳过该行并记原因, 其它行照常算, 周期不作废"""
+    from src.dsl import parse_script, short_to_full
     from src.runtime.offline import run_offline
 
-    pairs = parse_script("DPU3001.AI010101 = DPU3001.AQ010101 ^ -1\n")
-    s = run_offline(pairs, cycles=3, dt=1.0)          # 输入缺省 0 -> ZeroDivisionError
-    assert s.cycle_count == 0
-    assert "异常" in (s.last_error or "")
+    pairs = parse_script(
+        "DPU3001.AI010101 = DPU3001.AQ010101 ^ -1\n"
+        "DPU3001.AI010102 = DPU3001.AQ010101 + 1\n"
+    )
+    s = run_offline(pairs, cycles=3, dt=1.0)          # 输入缺省 0 -> 第一行 ZeroDivisionError
+    bad, good = short_to_full("DPU3001.AI010101"), short_to_full("DPU3001.AI010102")
+    assert s.cycle_count == 3 and not s.last_error
+    assert s.last_values[good] == 1.0
+    assert s.skip_count[bad] == 3
+    assert "求值异常" in s.skip_cause[bad]
+
+
+def test_shared_lag_steps_once_per_cycle():
+    """一行多目标 / 多处引用同一 LAG: 每周期只推进一次, 与单目标 LAG 输出一致"""
+    from src.dsl import parse_script, short_to_full
+    from src.runtime.engine import evaluate_cycle
+    from src.runtime.state import RuntimeState
+
+    full = short_to_full
+    pairs = parse_script(
+        "DPU3001.AI010101, DPU3001.AI010102 = LAG(DPU3001.AQ010101, 60)\n"
+        "DPU3001.AI010103 = LAG(DPU3001.AQ010101, 60)\n"
+        "DPU3001.AI010104 = LAG(DPU3001.AQ010102, 60)\n"
+    )
+    s = RuntimeState()
+    vb = {full("DPU3001.AQ010101"): 0.0, full("DPU3001.AQ010102"): 0.0}
+    evaluate_cycle(pairs, vb, s, 1.0)                 # 0 稳态起步
+    vb = {full("DPU3001.AQ010101"): 100.0, full("DPU3001.AQ010102"): 100.0}
+    for _ in range(60):
+        s.cycle_count += 1
+        evaluate_cycle(pairs, vb, s, 1.0)
+    ref = s.last_values[full("DPU3001.AI010104")]     # 独立单目标 LAG 作参照
+    assert abs(ref - 100 * (1 - (59 / 60) ** 60)) < 1e-9
+    for p in ("DPU3001.AI010101", "DPU3001.AI010102", "DPU3001.AI010103"):
+        assert abs(s.last_values[full(p)] - ref) < 1e-9
 
 
 def test_online_on_cycle_callback_runs_in_loop_thread(monkeypatch):

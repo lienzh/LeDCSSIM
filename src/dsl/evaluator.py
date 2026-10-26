@@ -86,6 +86,9 @@ class EvalState:
         self.intermediates = {}
         self.ccs_state = clone_model_state(getattr(src_state, "ccs_state", {}))
         self.cycle_count = cycle_count
+        # 本周期已推进过的 LAG 键 (evaluate_cycle 每周期开头清空):
+        # 同一 LAG 被多处引用 (如一行多目标 A, B = LAG(x, T)) 时每周期只推进一次
+        self.lag_stepped: set = set()
 
 
 def resolve(arg, val_by_node: dict, s=None, dt: float = 0.2):
@@ -163,12 +166,17 @@ def eval_rhs(rhs, val_by_node: dict, s, dt: float):
     if fname == "LAG":
         x, T = float(vals[0]), float(vals[1])
         key = ("LAG", make_hashable(raw_args))
+        stepped = getattr(s, "lag_stepped", None)
+        if stepped is not None and key in stepped and key in s.lag_state:
+            return s.lag_state[key]      # 本周期已推进过 — 直接复用, 不重复积分
         # 首次跟踪初始化: 默认 y_prev=x -> 第一周期输出就等于输入, 跳过 N·τ 爬升期.
         # DCS 厂家算法块的标准做法 — 防止开机时分离器温度从 0 一路爬到 380℃,
         # 触发越限报警 / 控制器误动.  后续周期照常按 (dt/T) 滞后.
         y_prev = s.lag_state.get(key, x)
         y = y_prev + (dt / T) * (x - y_prev) if T > 0 else x
         s.lag_state[key] = y
+        if stepped is not None:
+            stepped.add(key)
         return y
 
     # 模型工厂 (dsl_registry 注册) — $YQ3 = CCS_660(uB, Dfw, ut)

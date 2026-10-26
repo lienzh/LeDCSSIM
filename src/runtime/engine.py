@@ -80,11 +80,13 @@ def evaluate_cycle(pairs, val_by_node: dict, s, dt: float) -> dict:
     """算一个周期: 按脚本行顺序逐对求值, 返回本周期要写 OPC 的 {lhs: value}.
 
     - $var 结果写进 s.intermediates, 同周期后续行即可引用
-    - RHS 数据不全 (SkipCycle) 的整对记入 s.skip_count / s.skip_cause, 不影响其它行
+    - RHS 数据不全 (SkipCycle) 或求值异常的整对记入 s.skip_count / s.skip_cause, 不影响其它行
+    - 每个 LAG 每周期最多推进一次 (多目标行 / 多处引用同一 LAG 不会加速)
     - 模型实例赋给 OPC 节点视为脚本写错, 记 skip
     在线循环与离线运行共用本函数, 两条路径语义一致.
     """
     writes: dict = {}
+    s.lag_stepped = set()      # 新周期: 每个 LAG 最多推进一次
     for lhs, rhs in pairs:
         try:
             v = eval_rhs(rhs, val_by_node, s, dt)
@@ -103,6 +105,13 @@ def evaluate_cycle(pairs, val_by_node: dict, s, dt: float) -> dict:
                                 and a not in s.intermediates:
                             s.skip_cause[lhs] = a
                             break
+            continue
+        except Exception as e:
+            # 单行异常 (如 0 的负数次幂、模型 step 抛错) 只跳过该行, 不作废整个周期
+            s.skip_count[lhs] = s.skip_count.get(lhs, 0) + 1
+            if lhs not in s.skip_cause:
+                s.skip_cause[lhs] = f"求值异常: {type(e).__name__}: {e}"
+                logger.warning(f"求值异常, 跳过 {lhs}: {type(e).__name__}: {e}")
             continue
         if v is None:
             continue

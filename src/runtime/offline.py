@@ -3,7 +3,7 @@
 
 RHS 引用的 OPC 节点取 inputs 给定值 (缺省 0.0); 每周期写出的 LHS 回灌为下周期可读值,
 模拟 DCS "写进去就能读回来". 求值与在线循环共用 engine.evaluate_cycle.
-与在线循环一样, 某周期求值抛异常时该周期作废、继续下一周期; 最近一次异常留在 state.last_error.
+单行求值异常只跳过该行 (evaluate_cycle 内处理); 万一整周期仍抛异常, 与在线循环一样作废该周期、继续下一周期, 最近一次留在 state.last_error.
 """
 import logging
 from typing import Callable, Optional
