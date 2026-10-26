@@ -1384,8 +1384,16 @@ def _asset_version() -> int:
 
 
 def run(host: str = "127.0.0.1", port: int = 5002, debug: bool = False) -> None:
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s [%(levelname)s] %(message)s")
+    # 日志: 根 logger 设 INFO + 控制台输出. (src.runtime 导入时已给根 logger 挂了诊断缓冲 handler,
+    # basicConfig 会因此不生效, 所以这里显式配置.) werkzeug 每个请求一行 INFO, 压到 WARNING,
+    # 免得刷屏、挤掉诊断面板里的运行日志.
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if not any(type(h) is logging.StreamHandler for h in root.handlers):
+        sh = logging.StreamHandler()
+        sh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        root.addHandler(sh)
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
     print(f"LeDCSSIM viewer — http://{host}:{port}/script")
     print(f"  工程: {proj.get_active()}  (Ctrl-C 退出)")
     # 启动后台 OPC 探活线程 — UI 顶栏的 🟢/🔴 状态点用它
