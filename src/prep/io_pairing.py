@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
+from src.textio import read_table_text
+
 # 点名: HW.<2字母><数字>.PV
 PT = re.compile(r"^HW\.([A-Z]{2})(\d+)\.PV")
 # 现场设备 KKS: 30HAG21AA + 信号位
@@ -24,9 +26,8 @@ SOFT_KW = ["备用", "模件第", "TEST", "TO CCS", "来自DPU", "至PECCS",
 
 
 def load_points(fn: str) -> List[dict]:
-    """加载点表 CSV（GBK），返回 HW.*.PV 点列表"""
-    with open(fn, encoding="gbk", errors="replace") as f:
-        lines = f.read().splitlines()
+    """加载点表 CSV (UTF-8/GBK 自动识别), 返回 HW.*.PV 点列表"""
+    lines = read_table_text(fn).splitlines()
     rows = [l for l in lines if l and not l.startswith("#")]
     reader = csv.reader(rows)
     next(reader)  # 跳过 ~ 表头

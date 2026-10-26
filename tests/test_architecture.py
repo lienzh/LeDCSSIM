@@ -152,3 +152,14 @@ def test_online_on_cycle_callback_runs_in_loop_thread(monkeypatch):
     assert len(rows) >= 3
     assert [c for c, _ in rows[:3]] == [1, 2, 3]          # 每周期一次, 周期号连续
     assert all(len(v) == 2 for _, v in rows)              # 每行都是完整周期 (两个 LHS 都在)
+
+
+def test_table_reader_accepts_utf8_and_gbk(tmp_path):
+    """点表读取口径统一: 同一内容 UTF-8 / GBK 两种编码读出一致 (load_points 依赖它识别"备用"等关键词)"""
+    from src.prep.io_pairing import load_points
+
+    body = "#VERSION,1\n~索引,测点名称,描述,设计编号,数据类型\n1,HW.AI010101.PV,A磨一次风量,30HFE31CF101,FLOAT\n"
+    (tmp_path / "u.csv").write_bytes(body.encode("utf-8"))
+    (tmp_path / "g.csv").write_bytes(body.encode("gbk"))
+    assert load_points(str(tmp_path / "u.csv")) == load_points(str(tmp_path / "g.csv"))
+    assert load_points(str(tmp_path / "u.csv"))[0]["desc"] == "A磨一次风量"

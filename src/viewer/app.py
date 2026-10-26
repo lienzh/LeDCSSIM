@@ -20,6 +20,7 @@ from src import runtime as rt
 from src.prep import gen
 from src.prep import io_table_manager as io_mgr
 from src.prep.io_pairing import load_points
+from src.textio import read_table_text
 from src.models.dsl_registry import (
     MODEL_FACTORIES,
     clear_param_cache,
@@ -1026,7 +1027,7 @@ def api_script_symbols():
                 })
             # (2) SH<图号>.<块名>.<端子> — 自己扫(组态块端子,可读可写)
             try:
-                lines = Path(fn).read_bytes().decode("gbk", errors="replace").splitlines()
+                lines = read_table_text(fn).splitlines()
                 for ln in lines[2:]:
                     try: row = next(_csv.reader([ln]))
                     except: continue

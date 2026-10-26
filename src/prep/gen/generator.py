@@ -10,6 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from src import project as proj
+from src.textio import read_table_text
 from src.prep.io_pairing import load_points, pair_analog, pair_digital, is_soft
 
 from .gateway import gateway_lines_from_csv
@@ -107,7 +108,7 @@ def generate(project_paths=None) -> str:
         fn = csv_by_dpu.get(dpu)
         if not fn or not fn.exists():
             continue
-        for ln in fn.read_bytes().decode("gbk", errors="replace").splitlines()[2:]:
+        for ln in read_table_text(fn).splitlines()[2:]:
             try: r = next(_csv.reader([ln]))
             except: continue
             if len(r) > 2:
@@ -361,7 +362,7 @@ def generate(project_paths=None) -> str:
             fn = csv_by_dpu.get(dpu)
             if not fn or not fn.exists(): continue
             gw = []
-            for ln in fn.read_bytes().decode("gbk", errors="replace").splitlines()[2:]:
+            for ln in read_table_text(fn).splitlines()[2:]:
                 try: r = next(_csv2.reader([ln]))
                 except: continue
                 if len(r) < 3: continue

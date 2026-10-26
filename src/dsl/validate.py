@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from src import project as proj
+from src.textio import read_table_text
 from src.models.dsl_registry import MODEL_FACTORIES
 
 from .evaluator import collect_funcs, collect_nodes
@@ -41,7 +42,7 @@ def _load_project_hw_point_map(project_paths=None) -> dict:
     for fn in csv_files:
         dpu = _point_dpu_from_csv_name(fn.stem)
         try:
-            lines = fn.read_bytes().decode("gbk", errors="replace").splitlines()
+            lines = read_table_text(fn).splitlines()
         except Exception:
             continue
         for row in csv.reader(lines[2:]):
