@@ -351,13 +351,13 @@ $Mill_E_CoalFlow = SEL(AND($Mill_E_Run, $Feeder_E_Run), $Mill_E_CoalCmd * 0.7, 0
 $Mill_F_CoalFlow = SEL(AND($MillInv_F_Run, $Feeder_F_Run), $Mill_F_CoalCmd * 0.7, 0)
 $TotalCoalFlow = $Mill_A_CoalFlow + $Mill_B_CoalFlow + $Mill_C_CoalFlow + $Mill_D_CoalFlow + $Mill_E_CoalFlow + $Mill_F_CoalFlow
 
-# --- 一次风流量模型, 移植 YQ3: 热风门为主, 冷风门折算 0.3。 ---
+# --- 一次风流量模型, 移植 YQ3: 热风门为主, 冷风门折算 0.3; *1000 换算到测点量程 0~600。 ---
 $Mill_A_PAFlow = (0.6 * ($Mill_A_HotCmd + 0.3 * $Mill_A_ColdCmd) * 0.01) ^ 2*1000
-$Mill_B_PAFlow = (0.6 * ($Mill_B_HotCmd + 0.3 * $Mill_B_ColdCmd) * 0.01) ^ 2
-$Mill_C_PAFlow = (0.6 * ($Mill_C_HotCmd + 0.3 * $Mill_C_ColdCmd) * 0.01) ^ 2
-$Mill_D_PAFlow = (0.6 * ($Mill_D_HotCmd + 0.3 * $Mill_D_ColdCmd) * 0.01) ^ 2
-$Mill_E_PAFlow = (0.6 * ($Mill_E_HotCmd + 0.3 * $Mill_E_ColdCmd) * 0.01) ^ 2
-$Mill_F_PAFlow = (0.6 * ($Mill_F_HotCmd + 0.3 * $Mill_F_ColdCmd) * 0.01) ^ 2
+$Mill_B_PAFlow = (0.6 * ($Mill_B_HotCmd + 0.3 * $Mill_B_ColdCmd) * 0.01) ^ 2*1000
+$Mill_C_PAFlow = (0.6 * ($Mill_C_HotCmd + 0.3 * $Mill_C_ColdCmd) * 0.01) ^ 2*1000
+$Mill_D_PAFlow = (0.6 * ($Mill_D_HotCmd + 0.3 * $Mill_D_ColdCmd) * 0.01) ^ 2*1000
+$Mill_E_PAFlow = (0.6 * ($Mill_E_HotCmd + 0.3 * $Mill_E_ColdCmd) * 0.01) ^ 2*1000
+$Mill_F_PAFlow = (0.6 * ($Mill_F_HotCmd + 0.3 * $Mill_F_ColdCmd) * 0.01) ^ 2*1000
 
 # --- 磨煤机出口温度模型, 移植 YQ3: 热风/冷风/煤三流焓平衡 + 60s 一阶滞后。 ---
 $Mill_A_Vsum = MAX($Mill_A_HotCmd + $Mill_A_ColdCmd * 0.8 + $Mill_A_CoalCmd * 0.5, 1.0)
